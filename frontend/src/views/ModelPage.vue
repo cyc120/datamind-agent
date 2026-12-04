@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import SideNav from '../components/SideNav.vue'
-import PillNav, { type PillNavItem } from '../components/bits/PillNav/PillNav.vue'
 import ProfileEditor from '../components/model/ProfileEditor.vue'
 import ProfileList from '../components/model/ProfileList.vue'
 import ProbePanel from '../components/model/ProbePanel.vue'
@@ -423,25 +422,6 @@ function toggleImport(): void {
   importOpen.value = !importOpen.value
 }
 
-/**
- * 工具条（Vue Bits PillNav）的三个动作。
- * 文案与原按钮逐字一致；第三个仍是动态文案（面板展开时变「收起导入」）。
- * data-testid 由 PillNav 透传到 <button> 上，测试仍按 model-new / model-export /
- * model-import-toggle 取元素。activeKey 只在导入面板展开时点亮「导入配置」那一颗，
- * 另外两个是纯动作，不做「当前项」高亮（那会让人以为它们有选中态）。
- */
-const toolItems = computed<PillNavItem[]>(() => [
-  { key: 'new', label: '新建配置', testid: 'model-new', tone: 'primary' },
-  { key: 'export', label: '导出（不含密钥）', testid: 'model-export' },
-  { key: 'import', label: importOpen.value ? '收起导入' : '导入配置', testid: 'model-import-toggle' },
-])
-
-function onToolSelect(key: string): void {
-  if (key === 'new') newProfile()
-  else if (key === 'export') void exportProfiles()
-  else if (key === 'import') toggleImport()
-}
-
 async function onImportFile(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -533,17 +513,22 @@ onMounted(async () => {
           <h2 class="mp-h2">模型接入需要管理员身份</h2>
           <p class="mp-line" data-testid="model-permission-text">{{ listError?.text }}</p>
           <ul class="mp-facts">
-            <li>模型接入的全部接口<b>包括读取</b>都要求 admin（管理员）角色。</li>
-            <li>原因是配置视图里带接口地址与密钥掩码，不属于普通身份可见的范围。</li>
-            <li>所以匿名或普通身份被拒是设计如此，不是系统故障。</li>
+            <li>
+              模型接入的全部接口<b>包括读取</b>都要求 admin（管理员）角色：配置视图里带接口地址与密钥掩码，
+              不属于普通身份可见的范围。
+            </li>
+            <li>
+              所以被拒是设计如此、不是系统故障。本页也不会因为读不到配置就假装「没有配置」——
+              现在显示的是「读不到」，不是「未配置」。
+            </li>
             <li>当前身份：{{ identityText }}（admin 会通过全部权限门）。</li>
-            <li class="is-hint">
-              本页不会因为读不到配置就假装「没有配置」：现在显示的是「读不到」，不是「未配置」。
-            </li>
-            <li class="is-tech">
-              被拒时服务端返回 <code>403 PERMISSION_DENIED</code>；如果拿到 401，说明会话已失效。
-            </li>
           </ul>
+          <details class="mp-more">
+            <summary>被拒时服务端返回什么</summary>
+            <p class="mp-hint">
+              403 <code>PERMISSION_DENIED</code>；如果拿到 401，说明会话已失效而不是权限不够。
+            </p>
+          </details>
           <button class="mp-btn" type="button" :disabled="listLoading" data-testid="model-permission-retry" @click="refresh">
             重新读取
           </button>
@@ -569,6 +554,7 @@ onMounted(async () => {
         </p>
 
         <template v-else>
+          <div class="mp-cols">
           <!-- ── 当前启用配置（GET /v1/model/config；source / environment_fallback 解释配置来源）── -->
           <section class="mp-panel" data-testid="model-active-config">
             <div class="mp-panel-head">
@@ -580,62 +566,71 @@ onMounted(async () => {
             <p v-if="configLoading" class="mp-hint">正在读取…</p>
             <p v-else-if="configError" class="mp-bad" data-testid="model-active-error">{{ configError }}</p>
             <template v-else-if="config">
-              <!-- 按条列出：每条前面一个蓝点。事实与「这句话的边界在哪」分开成两条，
-                   免得读成一整段。 -->
-              <ul class="mp-facts">
-                <li data-testid="model-active-summary">
-                  <b>接入</b>
-                  {{ config.name || '未命名配置' }} · {{ protocolLabel(config.protocol, protocols) }}
-                </li>
-                <li>
-                  <b>模型</b>{{ config.model || '(未填模型)' }}
-                </li>
-                <li>
-                  <b>地址</b>{{ config.base_url || '(未填)' }}
-                </li>
+              <!-- 事实用「标签 + 值」对齐列出（原来是一条条带圆点的句子，事实与边界说明
+                   混在同一列里）。三条最容易被误读的边界合并成下面的脚注。 -->
+              <dl class="mp-kv">
+                <div class="mp-kv-row" data-testid="model-active-summary">
+                  <dt class="mp-kv-k">接入</dt>
+                  <dd class="mp-kv-v">{{ config.name || '未命名配置' }} · {{ protocolLabel(config.protocol, protocols) }}</dd>
+                </div>
+                <div class="mp-kv-row">
+                  <dt class="mp-kv-k">模型</dt>
+                  <dd class="mp-kv-v">{{ config.model || '(未填模型)' }}</dd>
+                </div>
+                <div class="mp-kv-row">
+                  <dt class="mp-kv-k">地址</dt>
+                  <dd class="mp-kv-v">{{ config.base_url || '(未填)' }}</dd>
+                </div>
+                <div class="mp-kv-row" data-testid="model-active-key">
+                  <dt class="mp-kv-k">密钥</dt>
+                  <dd class="mp-kv-v">
+                    {{ config.has_key ? `已填写 ${config.key_masked || ''}` : '未填写' }}
+                  </dd>
+                </div>
+                <div class="mp-kv-row">
+                  <dt class="mp-kv-k">配置来源</dt>
+                  <dd class="mp-kv-v">{{ sourceText(config.source) }}</dd>
+                </div>
+                <div v-if="config.updated_at" class="mp-kv-row">
+                  <dt class="mp-kv-k">更新于</dt>
+                  <dd class="mp-kv-v">{{ stamp(config.updated_at) }}</dd>
+                </div>
+                <div v-if="config.has_proxy" class="mp-kv-row">
+                  <dt class="mp-kv-k">代理</dt>
+                  <dd class="mp-kv-v">
+                    {{ config.proxy || '(地址不下发或为空)' }}
+                    <span v-if="config.proxy_has_credentials"> · 地址里带账号口令（凭据不下发）</span>
+                  </dd>
+                </div>
+                <div v-if="(config.header_keys || []).length" class="mp-kv-row">
+                  <dt class="mp-kv-k">敏感请求头</dt>
+                  <dd class="mp-kv-v">{{ (config.header_keys || []).join('、') }}（只回显键名，值不下发）</dd>
+                </div>
+              </dl>
 
-                <li data-testid="model-active-key">
-                  <b>密钥</b>{{ config.has_key ? `已填写 ${config.key_masked || ''}` : '未填写' }}
-                </li>
-                <!-- has_key 的边界单独成条：它是最容易被误读的一处 -->
-                <li v-if="config.has_key" class="is-hint">
-                  「已填写」只表示密钥字段填过值，<b>不代表密钥有效</b>，也不代表模型可用。
-                </li>
-                <li v-if="config.has_key" class="is-hint">
-                  唯一能证明模型真的能应答的是「测试连接」的成功结果。
-                </li>
-
-                <li>
-                  <b>配置来源</b>{{ sourceText(config.source) }}
-                </li>
-                <li v-if="config.updated_at" class="is-hint">
-                  <b>更新于</b>{{ stamp(config.updated_at) }}
-                </li>
-
-                <li v-if="config.environment_fallback" class="is-warn" data-testid="model-env-fallback">
-                  {{ ENV_FALLBACK_NOTE }}
-                </li>
-                <li v-if="config.has_proxy">
-                  <b>代理</b>{{ config.proxy || '(地址不下发或为空)' }}
-                  <span v-if="config.proxy_has_credentials"> · 地址里带账号口令（凭据不下发）</span>
-                </li>
-                <li v-if="(config.header_keys || []).length" class="is-hint">
-                  <b>敏感请求头</b>{{ (config.header_keys || []).join('、') }}（只回显键名，值不下发）
-                </li>
-              </ul>
+              <p v-if="config.has_key" class="mp-footnote" data-testid="model-key-boundary">
+                「已填写」只表示密钥字段填过值，<b>不代表密钥有效</b>，也不代表模型可用。
+                唯一能证明模型真的能应答的是「测试连接」的成功结果。
+              </p>
+              <p v-if="config.environment_fallback" class="mp-footnote tone-warn" data-testid="model-env-fallback">
+                {{ ENV_FALLBACK_NOTE }}
+              </p>
             </template>
             <p v-else class="mp-hint" data-testid="model-active-empty">没有读到当前启用配置。</p>
 
-            <ul class="mp-facts is-subtle" data-testid="model-clear-note">
-              <li>
-                「清空启用配置的密钥」<b>只清空当前启用那条配置的 api_key 字段</b>。
-              </li>
-              <li class="is-hint">配置条目、端点与模型都保留；其他配置不受影响，这也不是删除配置。</li>
-              <li class="is-hint">
-                右侧配置编辑表单里<b>不提供</b>「清空密钥」入口：<code>__clear__</code>
-                这个标记只对敏感请求头与代理有效，把它当 api_key 提交会把字面量存成密钥。
-              </li>
-            </ul>
+            <details class="mp-more" data-testid="model-clear-note">
+              <summary>「清空密钥」的边界</summary>
+              <ul class="mp-facts">
+                <li>
+                  「清空启用配置的密钥」<b>只清空当前启用那条配置的 api_key 字段</b>：
+                  配置条目、端点与模型都保留，其他配置不受影响，这也不是删除配置。
+                </li>
+                <li>
+                  右侧配置编辑表单里<b>不提供</b>「清空密钥」入口：<code>__clear__</code>
+                  这个标记只对敏感请求头与代理有效，把它当 api_key 提交会把字面量存成密钥。
+                </li>
+              </ul>
+            </details>
 
             <div class="mp-actions">
               <template v-if="!confirmClear">
@@ -704,15 +699,24 @@ onMounted(async () => {
                 @remove="remove"
               />
             </div>
+          </div>
 
-            
           <div class="mp-tools">
-            <PillNav
-              :items="toolItems"
-              :active-key="importOpen ? 'import' : ''"
-              :initial-load-animation="false"
-              @select="onToolSelect"
-            />
+            <button class="mp-btn is-primary" type="button" data-testid="model-new" @click="newProfile">
+              新建配置
+            </button>
+            <button class="mp-btn" type="button" data-testid="model-export" @click="exportProfiles">
+              导出（不含密钥）
+            </button>
+            <button
+              class="mp-btn"
+              :class="{ 'is-active': importOpen }"
+              type="button"
+              data-testid="model-import-toggle"
+              @click="toggleImport"
+            >
+              {{ importOpen ? '收起导入' : '导入配置' }}
+            </button>
           </div>
 
           <section v-if="importOpen" class="mp-panel" data-testid="model-import-panel">
@@ -741,7 +745,7 @@ onMounted(async () => {
           </section>
 
           <div class="mp-grid">
-<div class="mp-col">
+            <div class="mp-col">
               <ProfileEditor
                 ref="editor"
                 :protocols="protocols"
@@ -751,6 +755,8 @@ onMounted(async () => {
                 @fetch-models="fetchModels"
                 @invalid="onInvalid"
               />
+            </div>
+            <div class="mp-col">
               <ProbePanel
                 :probing="probing"
                 :test-result="testResult"
@@ -788,47 +794,54 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 分栏按主区内容宽度判断：侧栏收缩后立即重排。 */
+  container: model-page / inline-size;
 }
 .topbar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 14px 28px;
+  min-height: var(--topbar-h);
+  padding: 0 var(--page-pad-x);
   border-bottom: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.94);
 }
 .tb-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
+/* 板块标题是深色主信息；蓝色只留给主操作与链接。 */
 .tb-title {
-  /* 页内标题统一 15px（原来这处是 16px，是唯一一个 16，属离群值） */
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .tb-note {
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
-/* 顶部「刷新」：与页内其它按钮统一（蓝底白字椭圆）。原来是白底细描边，看着不像按钮。 */
 .tb-action {
   margin-left: auto;
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
   cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .tb-action:hover:not(:disabled) {
   border-color: var(--color-accent);
   color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .tb-action:disabled {
   opacity: 0.6;
@@ -838,47 +851,63 @@ onMounted(async () => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 28px 48px;
   width: 100%;
-  max-width: 1320px;
+  max-width: var(--content-max-form);
+  margin-inline: auto;
+  padding: 20px var(--page-pad-x) 40px;
 }
+/* 当前启用配置 + 已保存配置：宽屏并排等高，窄屏堆叠。 */
+.mp-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+  margin-bottom: 14px;
+}
+.mp-cols > * {
+  margin-bottom: 0;
+}
+/* 提示条：语义色条仅用于 ok/bad/muted；info 遵照 §3.1 无蓝竖线 */
 .mp-notice {
   margin: 0 0 14px;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.7;
-  padding: 9px 12px;
+  padding: 9px 14px;
   border-radius: 10px;
-  border: 1px solid var(--color-line);
+  border-left: 2px solid var(--color-muted);
+  background: var(--color-surface-subtle);
   color: var(--color-body);
 }
 .mp-notice.tone-ok {
-  border-color: rgba(22, 163, 74, 0.35);
-  background: rgba(22, 163, 74, 0.06);
+  border-left-color: var(--color-ok);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 .mp-notice.tone-bad {
-  border-color: rgba(225, 29, 72, 0.3);
-  background: rgba(225, 29, 72, 0.05);
-  color: #e11d48;
+  border-left-color: var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 .mp-notice.tone-info {
-  border-color: rgba(37, 99, 235, 0.3);
-  background: rgba(37, 99, 235, 0.05);
+  border-left: none;
+  background: var(--color-info-soft);
   color: var(--color-body);
 }
 .mp-panel {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px;
-  margin-bottom: 14px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-card);
 }
 .mp-panel-perm {
-  border-color: rgba(217, 119, 6, 0.35);
-  background: rgba(217, 119, 6, 0.05);
+  border-left: 2px solid var(--color-warn);
+  background: var(--color-warn-soft);
 }
 .mp-panel-bad {
-  border-color: rgba(225, 29, 72, 0.3);
-  background: rgba(225, 29, 72, 0.04);
+  border-left: 2px solid var(--color-danger);
+  background: var(--color-danger-soft);
 }
 .mp-panel-head {
   display: flex;
@@ -886,33 +915,33 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
 }
+/* 卡标题：深色 15px + 左侧 3px 蓝条（与其它页同一套语汇）。 */
 .mp-h2 {
-  margin: 0 0 6px;
-  /* 与页内其它标题统一 15px（原来是 14.5px，是唯一一个 14.5，属离群值） */
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
-}
-.mp-panel-head .mp-h2 {
+  color: var(--color-text);
+}.mp-panel-head .mp-h2 {
   margin: 0;
 }
-/* 药丸统一蓝底白字加粗椭圆（「身份：本机管理员」那个原来还是白底描边）。 */
+/* 徽标：浅底 + 同色深字（原来是饱和蓝底白字）。 */
 .mp-chip {
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 2px 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 9px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  background: var(--color-info-soft);
+  color: var(--color-info);
 }
 .mp-chip.tone-ok {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
 }
-/* 按条列出：「当前启用配置」用它替代原来揉成一整段的 mp-line。
-   每条前面一个蓝点（--color-accent = #2563eb），事实与说明用 .is-hint 区分层级。 */
+/* 说明按条列出：中性灰点，字号并入 13.5px 一档。 */
 .mp-facts {
   margin: 10px 0 0;
   padding: 0;
@@ -924,7 +953,7 @@ onMounted(async () => {
 .mp-facts > li {
   position: relative;
   padding-left: 15px;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
   word-break: break-word;
@@ -934,52 +963,123 @@ onMounted(async () => {
   position: absolute;
   left: 3px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
-.mp-facts > li.is-hint {
-  font-size: 13px;
+.mp-facts > li b {
   color: var(--color-text);
+  font-weight: 600;
+  margin-right: 6px;
 }
-.mp-facts > li.is-hint::before { background: rgba(37, 99, 235, 0.4); }
-.mp-facts > li.is-warn { color: #d97706; }
-.mp-facts > li.is-warn::before { background: #d97706; }
-.mp-facts > li b { color: var(--color-accent); font-weight: 600; margin-right: 6px; }
 .mp-facts > li code {
-  font-size: 12.5px;
+  font-size: 13.5px;
   padding: 1px 4px;
   border-radius: 4px;
-  background: var(--color-ink);
+  background: var(--color-surface-sunken);
   border: 1px solid var(--color-line);
 }
-.mp-facts.is-subtle { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--color-line); }
+/* 当前启用配置：事实用「标签 + 值」对齐列出，比逐条圆点句更容易扫读。 */
+.mp-kv {
+  margin: 10px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.mp-kv-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0;
+}
+.mp-kv-k {
+  flex-shrink: 0;
+  width: 88px;
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.mp-kv-v {
+  min-width: 0;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-text);
+  word-break: break-word;
+}
+/* 脚注：把「这句话的边界在哪」合并成一段，不再逐条占位。 */
+.mp-footnote {
+  margin: 10px 0 0;
+  padding: 8px 11px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  border-radius: 6px;
+  background: var(--color-info-soft);
+  color: var(--color-text);
+}
+.mp-footnote.tone-warn {
+  border-left-color: var(--color-warn);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+/* 折叠区：规则与边界说明默认收起。 */
+.mp-more {
+  margin-top: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+.mp-more > summary {
+  padding: 9px 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  cursor: pointer;
+  list-style: none;
+}
+.mp-more > summary::-webkit-details-marker {
+  display: none;
+}
+.mp-more > summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+}
+.mp-more[open] > summary::before {
+  content: '▾ ';
+}
+.mp-more > summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.mp-more .mp-facts {
+  margin: 0;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--color-line);
+}
+.mp-more > .mp-hint {
+  margin: 0;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--color-line);
+}
 
 .mp-line {
   margin: 6px 0 0;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.75;
   color: var(--color-body);
   word-break: break-word;
 }
 .mp-hint {
   margin: 6px 0 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
-}
-.mp-warn {
-  margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: #d97706;
+  color: var(--color-muted);
 }
 .mp-bad {
   margin: 6px 0 0;
-  font-size: 14px;
-  color: #e11d48;
+  font-size: 13.5px;
   line-height: 1.7;
+  color: var(--color-danger);
 }
 .mp-actions {
   display: flex;
@@ -989,8 +1089,8 @@ onMounted(async () => {
   margin-top: 10px;
 }
 .mp-confirm {
-  font-size: 13px;
-  color: #e11d48;
+  font-size: 13.5px;
+  color: var(--color-danger);
 }
 /* 已保存的配置：从左侧栏提到工具条之上，单独成卡片（与「当前启用配置」同级）。
    复用 .mp-panel 的边框与内边距，这里只补间距。 */
@@ -1004,33 +1104,56 @@ onMounted(async () => {
   gap: 8px;
   margin-bottom: 14px;
 }
-/* 按钮统一蓝底白字加粗椭圆（原来是白底细描边，与 Red 的危险按钮、PillNav 风格不一致）。 */
+/* 按钮层级分明：次级动作采用纯白细描边按钮，仅主动作与危险动作上实心强调色 */
 .mp-btn {
   font: inherit;
   font-size: 13.5px;
-  font-weight: 600;
-  padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  font-weight: 500;
+  padding: 7px 15px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-text);
   cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .mp-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-surface-subtle);
+}
+.mp-btn.is-active {
+  border-color: rgba(29, 78, 216, 0.42);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  font-weight: 600;
 }
 .mp-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
-/* is-primary 现在与基础样式等价（保留类名，避免动模板） */
 .mp-btn.is-primary {
+  font-weight: 600;
   border-color: transparent;
   background: var(--color-accent);
   color: #ffffff;
 }
-.mp-btn.is-danger { color: #ffffff; font-weight: 600; border-color: transparent; background: #e11d48; }
+.mp-btn.is-primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  color: #ffffff;
+}
+.mp-btn.is-danger {
+  color: var(--color-danger);
+  font-weight: 600;
+  border-color: rgba(190, 18, 60, 0.28);
+  background: var(--color-danger-soft);
+}
+.mp-btn.is-danger:hover:not(:disabled) {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #ffffff;
+}
 .mp-file {
   display: block;
   margin-top: 8px;
@@ -1052,12 +1175,11 @@ onMounted(async () => {
   color: var(--color-text);
   resize: vertical;
 }
-.mp-textarea:focus {
-  outline: none;
-  border-color: var(--color-accent);
+.mp-textarea:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
 }
-/* 单栏：左栏「已保存的配置」已提到工具条之上，这里只剩编辑器 + 探活面板。
-   原来两列模板的第一列是 380px —— 只剩一个子元素时它会被挤在那一列里、右侧全空。 */
+/* 编辑器 + 探活面板：宽屏并排，窄屏堆叠。 */
 .mp-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1070,20 +1192,40 @@ onMounted(async () => {
 .mp-empty {
   margin: 8px 0 0;
   padding: 22px 0;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.8;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 code {
-  font-size: 13px;
-  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  padding: 1px 6px;
   border-radius: 5px;
-  background: var(--color-ink);
+  background: var(--color-surface-sunken);
   color: var(--color-text);
 }
-@media (max-width: 980px) {
+@container model-page (min-width: 1100px) {
+  .mp-cols {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  }
+  .mp-grid {
+    grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.75fr);
+  }
+}
+@container model-page (max-width: 980px) {
   .mp-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 窄宽度下顶栏说明让位给标题与刷新按钮，避免按钮被挤出可视区。 */
+@container model-page (max-width: 760px) {
+  .topbar {
+    padding: 10px 16px;
+    min-height: 48px;
+  }
+  .tb-note {
+    display: none;
   }
 }
 </style>

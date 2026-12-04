@@ -3,11 +3,10 @@ import { computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 
 import SideNav from '../components/SideNav.vue'
-import AnimatedList from '../components/bits/AnimatedList/AnimatedList.vue'
 import AuthorityCandidatePanel from '../components/authority/AuthorityCandidatePanel.vue'
 import AuthorityRegisterForm from '../components/authority/AuthorityRegisterForm.vue'
 import AuthorityRulesPanel from '../components/authority/AuthorityRulesPanel.vue'
-import { basisPageHref, failureText, useAuthority } from '../components/authority/useAuthority'
+import { basisPageHref, failureText, selectionFromDraft, useAuthority } from '../components/authority/useAuthority'
 import type { ApprovalDecision, AuthorityCandidate, AuthorityRule } from '../api/types'
 
 /**
@@ -26,6 +25,8 @@ import type { ApprovalDecision, AuthorityCandidate, AuthorityRule } from '../api
  */
 
 const router = useRouter()
+
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
 const {
   identity,
@@ -67,9 +68,15 @@ const canRegister = computed(
 )
 
 /** 依据页链接：相对路径（绝对 http://127.0.0.1:8000 会被同源校验拒绝）。
-    只认「document_id 非空 + page_no 是 ≥1 的整数」，不完整就干脆不给链接，不拼一个坏地址。 */
+    只认「document_id 非空 + page_no 是 ≥1 的整数」，不完整就干脆不给链接，不拼一个坏地址。
+    草稿里能读出合法版本/哈希时一并钉上——否则点开的是该文档的当前头，而不是这条规则
+    所要依据的那一版。 */
 const basisLink = computed(() =>
-  basisPageHref(draft.value.document_id, draft.value.page_no),
+  basisPageHref(
+    draft.value.document_id,
+    draft.value.page_no,
+    selectionFromDraft(draft.value),
+  ),
 )
 
 function onSearch(): void {
@@ -99,7 +106,7 @@ onMounted(() => {
 
 <template>
   <div class="mainpage">
-    <SideNav @new-chat="backToChat" />
+    <SideNav v-if="!embedded" @new-chat="backToChat" />
 
     <div class="center">
       <header class="topbar">
@@ -121,52 +128,54 @@ onMounted(() => {
       </header>
 
       <div class="body">
-        <!-- 全页诚实声明：这三条不是免责话术，是这一页能证明的全部范围 -->
-        <ul class="auth-honesty" data-testid="authority-honesty">
-          <li>登记状态不保证当前适用。</li>
-          <li>运行时还会再次核验版本、审批、依据与重叠规则。</li>
-          <li>裁决保留双方原值，不能据此宣称来源一致或整体合格。</li>
-          <li>仅支持工业温度数值冲突。</li>
-        </ul>
+        <!-- 全页诚实声明：两块说明（本页能证明的范围 + 失败即关闭）原来共 7 条常驻，把三个板块
+             全推到首屏之外。现在只在折叠区标题上留结论性的一句，展开区内两条一条不少、
+             两个定位点（authority-honesty / authority-failclosed）都保留。 -->
+        <details class="auth-scope" data-testid="authority-scope">
+          <summary class="auth-scope-summary">
+            「已批准」不等于运行时一定生效，更不是合格结论；注册表里只要有一条规则校验不通过，运行时裁决会整体失败。
+          </summary>
+          <div class="auth-scope-body">
+            <ul class="auth-honesty" data-testid="authority-honesty">
+              <li>登记状态不保证当前适用。</li>
+              <li>运行时还会再次核验版本、审批、依据与重叠规则。</li>
+              <li>裁决保留双方原值，不能据此宣称来源一致或整体合格。</li>
+              <li>仅支持工业温度数值冲突。</li>
+            </ul>
+            <ul class="auth-failclosed" data-testid="authority-failclosed">
+              <li>
+                <b>失败即关闭</b>：注册表里只要有一条规则登记校验不通过（
+                <code>payload_valid=false</code>），运行时裁决就会整体失败，不会只跳过那一条。
+              </li>
+              <li>
+                同一测量时刻命中两条都适用的规则，也会整体失败（<code>AUTHORITY_RULE_OVERLAP</code>），
+                而且<b>没有优先级</b>。
+              </li>
+              <li>所以「已批准」不等于运行时一定生效，更不是合格结论。</li>
+            </ul>
+          </div>
+        </details>
 
-        <!-- 对比用：下面这块用 Vue Bits 的 AnimatedList（逐条淡入上浮），
-             上面那块是纯静态。两块内容与「无框 + 左侧细线」的观感一致，
-             只有入场方式不同，方便对比后统一。 -->
-        <AnimatedList tag="ul" class="auth-failclosed" data-testid="authority-failclosed">
-          <li>
-            <b>失败即关闭</b>：注册表里只要有一条规则登记校验不通过（
-            <code>payload_valid=false</code>），运行时裁决就会整体失败，不会只跳过那一条。
-          </li>
-          <li>
-            同一测量时刻命中两条都适用的规则，也会整体失败（<code>AUTHORITY_RULE_OVERLAP</code>），
-            而且<b>没有优先级</b>。
-          </li>
-          <li>所以「已批准」不等于运行时一定生效，更不是合格结论。</li>
-        </AnimatedList>
-
-        <!-- 身份：角色不够时就别让按钮看起来能用 -->
+        <!-- 身份：角色不够时就别让按钮看起来能用。压成一行身份条（与其它治理页一致），
+             不再是一个框加三条 bullet。 -->
         <p v-if="identityLoading" class="auth-hint">正在读取身份…</p>
-        <div v-else-if="!identity" class="auth-anon" data-testid="authority-anon">
-          <p>当前未登录，或身份不可用。此时注册表接口会以 401 失败，那<b>不是</b>「没有规则」。</p>
-          <ul class="auth-note">
-            <li>查询候选与登记规则：需要 admin（管理员）角色。</li>
-            <li>批准 / 驳回 / 撤销：需要 approver（审批员）角色。</li>
-            <li class="is-tech">admin 可以通过所有角色门；被拒时服务端返回 <code>LOGIN_REQUIRED</code>。</li>
-          </ul>
+        <div v-else-if="!identity" class="auth-identity" data-testid="authority-anon">
+          <span class="auth-id-chip tone-bad">未登录</span>
+          <span class="auth-id-hint">
+            注册表接口会以 401 <code>LOGIN_REQUIRED</code> 失败，那<b>不是</b>「没有规则」。
+            查询候选与登记规则需 <b>admin</b>；批准 / 驳回 / 撤销需 <b>approver</b>。
+          </span>
         </div>
         <div v-else class="auth-identity" data-testid="authority-identity">
-          <p>
-            当前身份：{{ identity.display_name || identity.user_id }}（角色：{{ roles.join('、') || '无' }}）
-          </p>
-          <ul class="auth-note">
-            <li>登记规则：需要 admin（管理员）。</li>
-            <li>启用 / 驳回 / 撤销：需要 approver（审批员）。</li>
-          </ul>
+          <span class="auth-id-name">{{ identity.display_name || identity.user_id }}</span>
+          <span class="auth-id-role">{{ roles.join('、') || '无' }}</span>
+          <span class="auth-id-hint">登记规则需 <b>admin</b>；启用 / 驳回 / 撤销需 <b>approver</b>。</span>
         </div>
         <p v-if="identityFailure" class="auth-error" data-testid="authority-identity-error">
           {{ failureText(identityFailure) }}
         </p>
 
+        <div class="auth-flow">
         <!-- 1 · 候选 -->
         <section class="auth-section">
           <h2 class="auth-h2">1 查询未消解的数值冲突候选</h2>
@@ -264,6 +273,7 @@ onMounted(() => {
         <!-- 3 · 规则注册表 -->
         <section class="auth-section">
           <h2 class="auth-h2">3 已登记规则</h2>
+
           <p class="auth-sub">
             服务端没有单独的「状态」字段：一条规则的状态就是它链尾那条事件的结论，还没有事件就是待审批。
           </p>
@@ -303,6 +313,7 @@ onMounted(() => {
             @act="onAct"
           />
         </section>
+        </div>
       </div>
     </div>
   </div>
@@ -324,47 +335,55 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 侧栏收缩会改变主区宽度：本页分栏按内容宽度判断。 */
+  container: authority-page / inline-size;
 }
 .topbar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 14px 28px;
+  min-height: var(--topbar-h);
+  padding: 0 var(--page-pad-x);
   border-bottom: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
 }
 .tb-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
-/* 标题与「模型接入」页一致：蓝色、15px、600（原来是 16px 灰黑，属离群值） */
+/* 板块标题是深色主信息；顶栏刷新退回中性白底描边，蓝色留给工作区主操作。 */
 .tb-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .tb-note {
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
-/* 顶栏按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .tb-action {
   margin-left: auto;
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .tb-action:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .tb-action:disabled {
   opacity: 0.6;
@@ -374,49 +393,90 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 28px 48px;
-  max-width: 1120px;
   width: 100%;
+  max-width: var(--content-max-form);
+  margin-inline: auto;
+  padding: 20px var(--page-pad-x) 40px;
 }
-/* 去框：原来两处说明都是「圆角 + 浅底 + 描边」的卡片，用户反馈"AI 味太重"。
-   改成左侧一条细竖线分组（蓝=说明，橙=警示），不加底色、不加圆角。
-   这是编辑排版里的常见做法：用一条线建立层次，比整块填色克制得多。 */
-.auth-honesty {
-  margin: 0 0 16px;
-  padding: 2px 0 2px 16px;
+/* 步骤 1 / 2 宽屏并排，步骤 3 跨满整行。 */
+.auth-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+/* 诚实声明收进一个折叠区：summary 上留结论，展开区内两块说明各按条列出（中性灰点）。 */
+.auth-scope {
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  margin: 0 0 20px;
+}
+.auth-scope-summary {
+  padding: 9px 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--color-body);
+  cursor: pointer;
+  list-style: none;
+}
+.auth-scope-summary::-webkit-details-marker {
+  display: none;
+}
+.auth-scope-summary::before {
+  content: '▸ ';
+  font-size: 13px;
+  color: var(--color-muted);
+}
+.auth-scope[open] .auth-scope-summary::before {
+  content: '▾ ';
+}
+.auth-scope-summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.auth-scope-body {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--color-line);
+}
+.auth-honesty,
+.auth-failclosed {
+  margin: 0;
+  padding: 0;
   border: 0;
-  border-left: 2px solid var(--color-accent);
-  border-radius: 0;
-  background: none;
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 5px;
   font-size: 13.5px;
-  line-height: 1.8;
-  color: var(--color-text);
+  line-height: 1.75;
+  color: var(--color-body);
 }
 .auth-failclosed {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 13.5px;
-  line-height: 1.8;
-  color: var(--color-text);
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--color-line);
+}
+.auth-honesty > li,
+.auth-failclosed > li {
+  position: relative;
+  padding-left: 15px;
+}
+.auth-honesty > li::before,
+.auth-failclosed > li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--color-muted);
 }
 .auth-failclosed b {
   font-weight: 600;
-  color: #b45309;
+  color: var(--color-text);
 }
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 GovernancePage 的 .gov-note、
-   FieldsPage 的 .fields-note 同一套写法）。类名前缀 auth- 不会撞 Tailwind 工具类。 */
+/* 说明文字按条列出：每行一条、前面一个中性灰点（蓝点会和操作抢强调色）。 */
 .auth-note {
   margin: 6px 0 0;
   padding: 0;
@@ -425,9 +485,9 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.75;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .auth-note > li {
   position: relative;
@@ -438,60 +498,92 @@ onMounted(() => {
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .auth-note b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .auth-note .is-tech {
-  font-size: 12.5px;
-  color: var(--color-body);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
 .auth-note code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 4px;
   padding: 1px 5px;
 }
-.auth-identity > p,
-.auth-anon > p {
-  margin: 0 0 4px;
+/* 身份条：一行放完（姓名 + 角色徽标 + 权限提示），不再是一个框加三条 bullet。 */
+.auth-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-body);
 }
+.auth-id-name {
+  font-weight: 600;
+  color: var(--color-text);
+}
+.auth-id-role {
+  font-size: 13.5px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+.auth-id-chip {
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
+}
+.auth-id-chip.tone-bad {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.auth-id-hint {
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.auth-id-hint code,
 .auth-honesty code,
 .auth-failclosed code,
 .auth-sub code,
-.auth-empty code,
-.auth-note code {
-  font-size: 12.5px;
+.auth-empty code {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
+  border-radius: 4px;
+  padding: 1px 5px;
 }
-/* 「当前身份」原来没有任何样式，紧贴着上面的说明块，读起来像同一段的一部分。
-   给它上方留白，让它独立成一行信息。（用户反馈一次后仍偏紧，再放大一档。） */
-.auth-identity {
-  margin: 52px 0 6px;
-}
-/* 各板块之间留足间距：原来只有 margin-bottom，板块之间全靠前一块的下边距撑着，
-   下面那块（1 查询未消解的数值冲突候选）看上去像紧接在身份信息后面。
-   用户反馈一次后仍偏紧，再放大一档。 */
 .auth-section {
-  margin-top: 56px;
-  margin-bottom: 34px;
+  margin: 20px 0 0;
+  padding: 18px 20px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
 .auth-h2 {
-  margin: 0 0 4px;
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
-}
-.auth-sub {
-  margin: 0 0 12px;
-  font-size: 13px;
-  line-height: 1.7;
   color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .auth-query {
   display: flex;
@@ -502,74 +594,108 @@ onMounted(() => {
   flex: 1;
   min-width: 0;
   font: inherit;
-  font-size: 14.5px;
+  font-size: 13.5px;
   padding: 8px 11px;
   border-radius: 8px;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-strong);
   background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-/* 查询按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
+.auth-input:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
 .auth-btn {
   flex-shrink: 0;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   padding: 8px 18px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .auth-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  background: var(--color-accent-hover);
 }
 .auth-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
-.auth-identity,
-.auth-anon {
-  margin: 0 0 18px;
-  font-size: 13.5px;
-  line-height: 1.75;
-  color: var(--color-body);
-}
-.auth-anon {
-  padding: 10px 14px;
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
-}
 .auth-hint,
 .auth-empty {
-  font-size: 14px;
-  line-height: 1.8;
-  color: var(--color-text);
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--color-muted);
 }
 .auth-empty {
+  margin: 8px 0 0;
   padding: 22px 0;
+  text-align: center;
 }
+/* 提示条统一「左侧 2px 语义色条 + 同色浅底」。 */
 .auth-warn {
   margin: 0 0 10px;
-  font-size: 13px;
-  line-height: 1.8;
-  color: #d97706;
+  padding: 8px 11px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-warn);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 .auth-ok {
   margin: 0 0 10px;
+  padding: 8px 11px;
   font-size: 13.5px;
-  line-height: 1.8;
-  color: #16a34a;
+  line-height: 1.7;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-ok);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
   word-break: break-all;
 }
 .auth-error {
   margin: 0 0 10px;
-  font-size: 14px;
-  line-height: 1.8;
-  color: #e11d48;
+  padding: 8px 11px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
   word-break: break-word;
+}
+
+@container authority-page (min-width: 1100px) {
+  .auth-flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+    align-items: stretch;
+  }
+  .auth-flow > .auth-section {
+    margin-top: 0;
+  }
+  .auth-flow > .auth-section:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}
+
+/* 窄宽度下顶栏说明让位给标题与刷新按钮，避免按钮被挤出可视区。 */
+@container authority-page (max-width: 760px) {
+  .topbar {
+    padding: 10px 16px;
+    min-height: 48px;
+  }
+  .tb-note {
+    display: none;
+  }
 }
 </style>

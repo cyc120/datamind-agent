@@ -29,10 +29,6 @@ ARMS = ('ocr_text', 'structured', 'local', 'full')
 _NUMBER = re.compile(r'(-?\d+(?:\.\d+)?)\s*([A-Za-z%]{0,4})')
 
 
-def dataset_sha256(path=None):
-    return hashlib.sha256(Path(path or DATASET_PATH).read_bytes()).hexdigest()
-
-
 def load_dataset(path=None, *, expected_sha256=None):
     """Load the frozen set; refuse a silently changed dataset when a digest is pinned."""
     raw = Path(path or DATASET_PATH).read_bytes()

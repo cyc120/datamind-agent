@@ -22,7 +22,6 @@ from .auth import lock_identity
 from . import cad_store, cad_dimensions, task_budget
 
 RequestId = Annotated[str, Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')]
-JobId = Annotated[str, Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')]
 LEASE_SECONDS = 120
 MAX_ATTEMPTS = 3
 GLOBAL_CONCURRENCY = 4

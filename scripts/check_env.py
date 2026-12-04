@@ -14,7 +14,7 @@ from __future__ import annotations
 import sys
 from importlib.metadata import PackageNotFoundError, version
 
-SQL_MODULES = ["fastapi", "uvicorn", "psycopg2", "sqlglot"]
+SQL_MODULES = ["fastapi", "uvicorn", "psycopg2", "sqlglot", "portalocker"]
 RAG_MODULES = ["pymupdf", "fastembed", "qdrant_client", "rapidocr", "onnxruntime"]
 RAG_VERSIONS = {"qdrant-client": "1.12.", "rapidocr": "3.9.2"}
 

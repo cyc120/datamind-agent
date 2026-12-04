@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="826" viewBox="0 0 1280 826" role="img" aria-labelledby="t d"><title id="t">DataMind Agent 系统架构</title><desc id="d">问答从工作台经服务入口到 Agent，再分派给四种执行引擎。文件摄取为文档问答提供索引，运行证据可按需整理为 Wiki。</desc><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1L7 4L1 7" fill="none" stroke="#477d76" stroke-width="1.5"/></marker></defs><style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif}</style>
+<rect x="0" y="0" width="1280" height="826" rx="0" fill="#f8faf6" stroke="none"/>
+<text x="45" y="81" font-size="48" font-weight="700" fill="#153738">DataMind Agent</text>
+<text x="444" y="79" font-size="37" font-weight="600" fill="#153738">系统架构</text>
+<path d="M46 108H1234" stroke="#cbd9d2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="46" y="158" font-size="21" font-weight="650" fill="#176958">用户入口</text>
+<text x="316" y="158" font-size="21" font-weight="650" fill="#176958">任务编排</text>
+<text x="602" y="158" font-size="21" font-weight="650" fill="#176958">执行引擎</text>
+<text x="996" y="158" font-size="21" font-weight="650" fill="#176958">结果与知识</text>
+<path d="M252 331H308" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<path d="M535 331H566" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<path d="M566 213V446" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<path d="M566 213H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<path d="M921 213H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<path d="M566 291H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<path d="M921 291H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<path d="M566 369H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<path d="M921 369H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<path d="M566 447H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<path d="M921 447H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<path d="M957 213V447" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<path d="M957 260H988" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<rect x="46" y="226" width="206" height="212" rx="14" fill="white" stroke="#bdd1c7"/>
+<text x="66" y="269" font-size="26" font-weight="650" fill="#153738">Vue 工作台</text>
+<text x="66" y="302" font-size="19" font-weight="430" fill="#486766">发起提问与选源</text>
+<path d="M66 326h166" stroke="#dae3dd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="66" y="368" font-size="26" font-weight="650" fill="#153738">FastAPI</text>
+<text x="66" y="402" font-size="19" font-weight="430" fill="#486766">鉴权与流式响应</text>
+<rect x="316" y="244" width="219" height="174" rx="14" fill="#124e45" stroke="none"/>
+<circle cx="346" cy="273" r="4" fill="#a7ebbd"/>
+<circle cx="362" cy="281" r="4" fill="#a7ebbd"/>
+<circle cx="347" cy="290" r="4" fill="#a7ebbd"/>
+<path d="M346 273l16 8-15 9" stroke="#a7ebbd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="338" y="335" font-size="30" font-weight="650" fill="white">Agent 编排</text>
+<text x="338" y="373" font-size="19" font-weight="450" fill="#d2eee0">识别意图 · 分派任务</text>
+<rect x="602" y="181" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
+<text x="618" y="220" font-size="21" font-weight="650" fill="#153738">结构化问数</text>
+<text x="733" y="220" font-size="17" font-weight="450" fill="#486766">生成并执行只读 SQL</text>
+<rect x="602" y="259" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
+<text x="618" y="298" font-size="21" font-weight="650" fill="#153738">工业核验</text>
+<text x="733" y="298" font-size="17" font-weight="450" fill="#486766">比对测量值与规则</text>
+<rect x="602" y="337" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
+<text x="618" y="376" font-size="21" font-weight="650" fill="#153738">跨源比对</text>
+<text x="733" y="376" font-size="17" font-weight="450" fill="#486766">核对多源证据与冲突</text>
+<rect x="602" y="415" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
+<text x="618" y="454" font-size="21" font-weight="650" fill="#153738">文档问答</text>
+<text x="733" y="454" font-size="17" font-weight="450" fill="#486766">检索片段并引用原文</text>
+<rect x="996" y="202" width="239" height="115" rx="14" fill="#dfefe2" stroke="none"/>
+<text x="1017" y="249" font-size="24" font-weight="650" fill="#153738">回答与运行记录</text>
+<text x="1017" y="285" font-size="19" font-weight="430" fill="#486766">保留步骤和证据来源</text>
+<path d="M1115 317v58" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<text x="1132" y="353" font-size="17" font-weight="450" fill="#176958">按需整理</text>
+<rect x="996" y="380" width="239" height="99" rx="14" fill="#fff" stroke="#bdd1c7"/>
+<text x="1017" y="421" font-size="23" font-weight="650" fill="#153738">Wiki 知识图谱</text>
+<text x="1017" y="454" font-size="19" font-weight="430" fill="#486766">发布词条，追溯引用</text>
+<rect x="46" y="546" width="1189" height="105" rx="14" fill="#e8f0e9" stroke="none"/>
+<text x="66" y="587" font-size="24" font-weight="650" fill="#153738">文件摄取</text>
+<text x="66" y="622" font-size="18" font-weight="450" fill="#486766">上传原件并排队</text>
+<text x="300" y="587" font-size="24" font-weight="650" fill="#153738">多格式解析</text>
+<text x="300" y="622" font-size="18" font-weight="450" fill="#486766">提取文本、表格与图元</text>
+<text x="578" y="587" font-size="24" font-weight="650" fill="#153738">复核与索引</text>
+<text x="578" y="622" font-size="18" font-weight="450" fill="#486766">审核内容，按条件建索引</text>
+<path d="M231 599h46" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<path d="M514 599h43" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<path d="M764 546v-60" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
+<text x="782" y="519" font-size="17" font-weight="500" fill="#176958">检索已索引内容</text>
+<path d="M918 566v66" stroke="#bfd2c6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="948" y="587" font-size="24" font-weight="650" fill="#153738">数据治理</text>
+<text x="948" y="622" font-size="18" font-weight="450" fill="#486766">字段、权威来源与尺寸复核</text>
+<path d="M46 700H1235" stroke="#cbd9d2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+<text x="46" y="747" font-size="21" font-weight="650" fill="#176958">基础服务</text>
+<text x="219" y="748" font-size="22" font-weight="650" fill="#153738">PostgreSQL</text>
+<text x="219" y="779" font-size="18" font-weight="450" fill="#486766">业务数据与运行证据</text>
+<text x="508" y="748" font-size="22" font-weight="650" fill="#153738">Qdrant</text>
+<text x="508" y="779" font-size="18" font-weight="450" fill="#486766">文档向量索引</text>
+<text x="755" y="748" font-size="22" font-weight="650" fill="#153738">文件存储</text>
+<text x="755" y="779" font-size="18" font-weight="450" fill="#486766">原件与解析产物</text>
+<text x="1014" y="748" font-size="22" font-weight="650" fill="#153738">模型服务</text>
+<text x="1014" y="779" font-size="18" font-weight="450" fill="#486766">生成与向量嵌入</text>
+</svg>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { AuthorityCandidate } from '../../api/types'
+import AppIcon from '../ui/AppIcon.vue'
 
 /**
  * 单条未消解冲突候选。
@@ -67,22 +68,30 @@ const scopeFields: Array<{ key: keyof AuthorityCandidate['context']['scope']; la
 
     <div class="acp-compare" data-testid="authority-candidate-values">
       <section class="acp-side acp-production" data-testid="authority-candidate-production">
-        <h4 class="acp-side-title">生产数据（SQL 实测原值）</h4>
+        <h4 class="acp-side-title">
+          <AppIcon name="sql" :size="15" />
+          <span>生产数据（SQL 实测原值）</span>
+        </h4>
         <p class="acp-value">
-          <span class="acp-number">{{ raw(candidate.production_value) }}</span>
-          <span class="acp-unit">{{ unit(candidate.production_unit) }}</span>
+          <span class="acp-number tabular-mono">{{ raw(candidate.production_value) }}</span>
+          <span class="acp-unit tabular-mono">{{ unit(candidate.production_unit) }}</span>
         </p>
       </section>
 
-      <div class="acp-gap" aria-hidden="true">对</div>
+      <div class="acp-gap" aria-hidden="true">
+        <span class="acp-vs">对</span>
+      </div>
 
       <section class="acp-side acp-report" data-testid="authority-candidate-report">
-        <h4 class="acp-side-title">报告字段（PDF 事实原值）</h4>
+        <h4 class="acp-side-title">
+          <AppIcon name="doc" :size="15" />
+          <span>报告字段（PDF 事实原值）</span>
+        </h4>
         <p class="acp-value">
-          <span class="acp-number" :class="{ 'is-missing': candidate.report_value == null }">
+          <span class="acp-number tabular-mono" :class="{ 'is-missing': candidate.report_value == null }">
             {{ raw(candidate.report_value) }}
           </span>
-          <span class="acp-unit">{{ unit(candidate.report_unit) }}</span>
+          <span class="acp-unit tabular-mono">{{ unit(candidate.report_unit) }}</span>
         </p>
       </section>
     </div>
@@ -125,110 +134,129 @@ const scopeFields: Array<{ key: keyof AuthorityCandidate['context']['scope']; la
    「部分属性被工具类接管」的怪象（仓库里已出过两次事故）。 */
 .acp-card {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px;
-  margin-bottom: 12px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow-card);
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 .acp-card.is-selected {
   border-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.05);
+  box-shadow: 0 0 0 2px var(--color-accent-soft), var(--shadow-card);
 }
 .acp-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-line);
 }
 .acp-id {
-  font-size: 14px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  font-weight: 600;
   color: var(--color-text);
   word-break: break-all;
 }
-/* 徽标统一蓝底白字加粗椭圆（原来是白底描边） */
 .acp-badge {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 3px 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
 }
 .acp-badge.is-eligible {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  color: var(--color-ok);
+  font-weight: 500;
+  background: var(--color-ok-soft);
 }
 .acp-badge.is-blocked {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: #d97706;
+  color: var(--color-warn);
+  font-weight: 500;
+  background: var(--color-warn-soft);
 }
 .acp-compare {
   display: flex;
   align-items: stretch;
-  gap: 10px;
+  gap: 12px;
 }
 .acp-side {
   flex: 1;
   min-width: 0;
   border: 1px solid var(--color-line);
   border-radius: 12px;
-  padding: 10px 12px;
-  background: var(--color-ink);
+  padding: 12px 14px;
+  background: var(--color-surface-subtle);
 }
-.acp-production {
-  border-left: 3px solid var(--color-accent);
-}
-.acp-report {
-  border-left: 3px solid var(--color-accent-2);
-}
-/* 对比栏小标题：蓝色、15px、600（原来是 13px 灰字，属离群值） */
 .acp-side-title {
-  margin: 0 0 6px;
-  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 8px;
+  font-size: 14px;
   font-weight: 600;
+  color: var(--color-body);
+}
+.acp-side-title :deep(svg) {
   color: var(--color-accent);
 }
 .acp-value {
   margin: 0;
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 .acp-number {
-  font-size: 18px;
-  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: 600;
   color: var(--color-text);
 }
 .acp-number.is-missing {
-  font-size: 14.5px;
-  color: #e11d48;
+  font-size: 13.5px;
+  color: var(--color-danger);
 }
 .acp-unit {
   font-size: 13.5px;
-  color: var(--color-body);
+  color: var(--color-muted);
 }
 .acp-gap {
   align-self: center;
   flex-shrink: 0;
-  font-size: 13px;
-  color: var(--color-text);
+}
+.acp-vs {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--color-conflict);
+  background: var(--color-conflict-soft);
+  border: 1px solid rgba(194, 65, 12, 0.28);
 }
 .acp-note {
   margin: 10px 0 0;
-  font-size: 13px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
 .acp-meta {
-  margin: 10px 0 0;
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed var(--color-line);
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 4px 16px;
+  gap: 5px 16px;
+}
+.acp-meta-row code {
+  font-family: var(--font-mono);
 }
 .acp-meta-row {
   display: flex;
@@ -238,36 +266,37 @@ const scopeFields: Array<{ key: keyof AuthorityCandidate['context']['scope']; la
 }
 .acp-meta-row dt {
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .acp-meta-row dd {
   margin: 0;
   min-width: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-body);
   word-break: break-all;
 }
 .acp-blocked {
   margin: 12px 0 0;
-  font-size: 14px;
-  color: #d97706;
+  font-size: 13.5px;
+  color: var(--color-warn);
 }
-/* 「选为权威来源」：与其它按钮统一成蓝底白字加粗椭圆（原来是白底细描边） */
 .acp-pick {
   margin-top: 12px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   padding: 7px 16px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .acp-pick:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-accent-hover);
   color: #ffffff;
 }
 .acp-pick:disabled {

@@ -2,7 +2,7 @@
   "parser_version": "dxf-native-v2",
   "profile": "datamind-2d-engineering-dxf-v2",
   "contract_version": "cad-contract-v2",
-  "frozen_at": "2026-10-09T11:48:47.231520+00:00",
+  "frozen_at": "2026-12-01",
   "first_frozen_at": "2026-10-08T12:31:54.760468+00:00",
   "status": "development hash record, NOT an accepted frozen baseline: v2 was created and then extended within the same working session (positional identity for handle-less DXF, the CRLF newline fix, and the raw-source $INSUNITS/$HANDLING reads), so the pinned hashes exist to detect unintended drift only. Re-freeze as an accepted baseline after the real-drawing verification. The eight v1 hashes are untouched and still verify (v1_code_hashes_unchanged=true).",
   "ezdxf_version": "1.4.4",
@@ -10,7 +10,7 @@
     "ingestion/cad_dxf_v2.py": "8b1041c3b43be1001a35666e8f5263e860a03dd26e8c352a45f0b939324faa5a",
     "ingestion/cad_contract_v2.py": "b7538e129486ae641ac5a518322c658510e19ac61714e715c0f971754fdefcd6",
     "ingestion/cad_adapter.py": "7e20cb4b3fef2ebbeeb6d40256aee5b6b93f26ccf505a76e4fc51142810b0c9c",
-    "datamind/parse_contract.py": "774604a7bdb33600090dee6e0f82ad32716e69dc6db45ae93f5675eda917e923",
+    "datamind/parse_contract.py": "2b23945b142487697b40ccb3c87b6fab97162af3ad111a9ba614d1105cf739b9",
     "tests/test_cad_dxf_v2.py": "43f334c43aeb60010714d59f54a371aba0a66057779dd1198fcd8f1b2a397cda",
     "tests/test_cad_adapter.py": "7f58ea09907e3c24ae0b3ac4649723201f3405e32bec9f5ba635fe1134a89c4b",
     "tests/test_parse_contract.py": "667c4efb530b2c5e4c37febbfe5d18e6ee5b57b65a38205a9917b5282645f39f",
@@ -59,6 +59,9 @@
     "Recomputed once after the LEADER fix (`_visited` read `.dxf` off plain coordinate tuples in `LEADER.vertices`, so a real drawing crashed as PARSE_ADAPTER_UNSUPPORTED/handler_failed) and its regression test. v1 hashes re-verified unchanged.",
     "Recomputed once after the block cap became configurable (`DATAMIND_CAD_MAX_BLOCKS` / `max_blocks=`) and started being reported in `manifest.limits.max_blocks` — the cap was found by the multi-scale sweep (5000 and 20000 entities both returned exactly 2000 blocks) and was previously undiscoverable from the result. v1 hashes re-verified unchanged.",
     "Recomputed again because DXF_PROFILE_V2.md gained the `max_blocks` section after the previous recompute. Note for whoever edits next: finish *all* edits to pinned files first, then recompute once — two drifts were caught by the guard test and by the independent verification agent, not by the editor.",
-    "Recomputed after the capability suite reported that an `unsupported` result omitted `manifest.limits`; the docs promise the cap is readable from the result, so the shape now always carries `limits` (with `max_blocks`)."
+    "Recomputed after the capability suite reported that an `unsupported` result omitted `manifest.limits`; the docs promise the cap is readable from the result, so the shape now always carries `limits` (with `max_blocks`).",
+    "Recomputed again for the media-recognition hardening in `datamind/parse_contract.py`: `detect_media_type` now reads the 1024-byte PDF window (PDF 32000-1 §7.5.2), tolerates a UTF-8 BOM/CRLF in ASCII DXF and no longer treats a log line that merely starts with `0` as a drawing, accepts every documented DWG version tag, adds exact signatures for GIF/TIFF/BMP/WEBP/OLE2/RTF, and `classify_recognition` separates the declared from the detected type. No CAD reader file changed; `v1_code_hashes` re-verified unchanged. NOTE: this pinned hash was **already stale at HEAD** (the plugin-registry commits changed this file without recomputing), so this recompute folds that pre-existing drift in as well — the record is a development drift detector, not an accepted baseline.",
+    "Recomputed once more for the ZIP-container recognition in the same file: `_ooxml_subtype` became `_zip_subtype`, which keeps the OOXML main-part lookup and adds the `mimetype` member for ODF/EPUB (read bounded to 255 bytes); a ZIP matching neither still reports `application/zip`. Edited together with the frozen-manifest recompute to avoid a second stale window. No CAD reader file changed; `v1_code_hashes` re-verified unchanged.",
+    "2026-12-01: compared HEAD 397caf7 with the working tree on all 31 cad_capability_v1 cases in the locked environment. Per-case observations, checks, and outcomes matched. Updated only the shared parse_contract.py pin; the previous development pin was fb2562135785099ee74995d4c6ff6e455591f16d1f3a005e89cac02c94811cb9."
   ]
 }

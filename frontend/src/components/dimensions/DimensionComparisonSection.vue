@@ -275,24 +275,28 @@ onMounted(() => {
 /* 类名统一 dimc- 前缀（Tailwind v4 @layer utilities 撞名的老事故）。 */
 .dimc-card {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px;
+  padding: 16px 20px;
+  box-shadow: var(--shadow-card);
 }
-/* 面板标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
 .dimc-title {
   margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .dimc-note {
-  margin: 5px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--color-text);
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--color-muted);
 }
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 DimensionsPage 的 .dim-note 同一套写法）。 */
+/* 说明按条列出：每行一条、前面一个中性灰点。 */
 .dimc-note-list {
   margin: 6px 0 0;
   padding: 0;
@@ -301,9 +305,9 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .dimc-note-list > li {
   position: relative;
@@ -314,23 +318,23 @@ onMounted(() => {
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .dimc-note-list b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .dimc-note-list .is-tech {
-  font-size: 12.5px;
-  color: var(--color-body);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
 .dimc-note-list code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 4px;
   padding: 1px 5px;
 }
@@ -341,47 +345,54 @@ onMounted(() => {
   flex-wrap: wrap;
   margin-top: 10px;
 }
-/* 按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .dimc-btn {
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  padding: 7px 18px;
-  border-radius: 999px;
+  padding: 7px 16px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .dimc-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  background: var(--color-accent-hover);
 }
 .dimc-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 .dimc-target {
-  font-size: 13px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-body);
   word-break: break-all;
 }
 .dimc-refuse {
   margin: 8px 0 0;
-  font-size: 13px;
+  padding: 7px 11px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  border-radius: 6px;
+  border-left: 2px solid var(--color-warn);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 .dimc-result {
   display: block;
   margin-top: 12px;
 }
-/* 子标题与其它页统一：蓝色、15px、600（原来是 14px 灰黑） */
+/* 子标题：深色 + 左侧 3px 蓝条。 */
 .dimc-subtitle {
-  margin: 16px 0 6px;
-  font-size: 15px;
+  margin: 18px 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .dimc-list {
   list-style: none;
@@ -389,46 +400,43 @@ onMounted(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 .dimc-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
   font-size: 13.5px;
 }
 .dimc-when {
   flex-shrink: 0;
   width: 118px;
+  font-family: var(--font-mono);
   color: var(--color-muted);
   font-variant-numeric: tabular-nums;
 }
-/* 徽标统一蓝底白字加粗椭圆；-warn 是警告语义色（橙），保留 */
+/* 徽标：浅底 + 同色深字。 */
 .dimc-badge {
   flex-shrink: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 2px 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 9px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  background: var(--color-info-soft);
+  color: var(--color-info);
 }
 .dimc-badge-info {
-  color: #ffffff;
-  font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  background: var(--color-info-soft);
+  color: var(--color-info);
 }
-/* 警告态徽标：橙色是判据，保留；基础样式现在是蓝底，必须自带浅橙底 */
 .dimc-badge-warn {
-  background: #d97706;
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 .dimc-ver {
   flex-shrink: 0;
@@ -441,7 +449,7 @@ onMounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #b45309;
+  color: var(--color-warn);
 }
 .dimc-reason-ok {
   color: var(--color-text);
@@ -451,22 +459,22 @@ onMounted(() => {
   color: var(--color-muted);
   font-variant-numeric: tabular-nums;
 }
-/* 「重放这一条」「加载更多」：与其它按钮统一成蓝底白字加粗椭圆 */
+/* 「重放这一条」是行内次级操作：中性描边，不与主操作抢饱和蓝。 */
 .dimc-replay {
   flex-shrink: 0;
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 3px 12px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 3px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-body);
   cursor: pointer;
 }
 .dimc-replay:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.22);
+  color: var(--color-text);
 }
 .dimc-replay:disabled {
   opacity: 0.55;
@@ -476,18 +484,18 @@ onMounted(() => {
   display: block;
   margin: 12px auto 0;
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  padding: 7px 20px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 6px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-body);
   cursor: pointer;
 }
 .dimc-more:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.22);
+  color: var(--color-text);
 }
 .dimc-more:disabled {
   opacity: 0.55;
@@ -496,7 +504,7 @@ onMounted(() => {
 .dimc-link {
   margin-top: 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   border: none;
   background: none;
   color: var(--color-accent);
@@ -507,21 +515,32 @@ onMounted(() => {
 .dimc-empty {
   font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .dimc-empty {
-  padding: 10px 0;
+  margin: 8px 0 0;
+  padding: 16px 0;
+  text-align: center;
+  color: var(--color-muted);
 }
 .dimc-error {
   margin: 8px 0 0;
+  padding: 7px 11px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #e11d48;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 .dimc-ok {
   margin: 8px 0 0;
+  padding: 7px 11px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #16a34a;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-ok);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 </style>

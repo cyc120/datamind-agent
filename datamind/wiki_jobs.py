@@ -44,7 +44,6 @@ from . import wiki
 
 #: 021:559-561 的闭集。
 BUILD_MODES = ('template', 'template+polish')
-BUILD_STATES = ('queued', 'running', 'succeeded', 'failed')
 #: 021:590 的错误码命名规则。不符合的码一律归到 `WIKI_BUILD_FAILED`，否则 INSERT/UPDATE 会被 CHECK 拒。
 ERROR_CODE_RE = re.compile(r'^WIKI_[A-Z0-9_]+$')
 #: `error_detail` 的落库长度上限（列是 TEXT，这里按"够定位问题、又不塞满日志"截断）。

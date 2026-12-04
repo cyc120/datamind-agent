@@ -150,42 +150,41 @@ function outcome(featureId: string): { kind: 'eligible' | 'excluded' | 'absent';
 
 <style scoped>
 .cad-section {
-  margin: 0 0 22px;
-  padding: 14px 16px;
+  margin: 0 0 20px;
+  padding: 16px 20px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
 .cad-sec-title {
   margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
   display: flex;
   align-items: baseline;
   gap: 10px;
 }
-/* 节标题旁的计数标签：蓝底白字加粗椭圆（原来是灰字描边） */
 .cad-sec-tag {
-  font-size: 13px;
-  font-weight: 600;
-  color: #ffffff;
-  border: 1px solid transparent;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: var(--color-accent);
-  padding: 2px 9px;
+  background: var(--color-surface-subtle);
+  padding: 1px 9px;
 }
 .cad-hint {
   margin: 0 0 8px;
   font-size: 13.5px;
   line-height: 1.75;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .cad-emph {
   color: var(--color-body);
 }
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 CadPage 的 .cad-note 同一套写法，
-   跨组件各自 scoped，所以要各声明一份）。类名前缀 cad- 不会撞 Tailwind 工具类。 */
 .cad-note {
   margin: 0 0 8px;
   padding: 0;
@@ -196,7 +195,7 @@ function outcome(featureId: string): { kind: 'eligible' | 'excluded' | 'absent';
   gap: 5px;
   font-size: 13.5px;
   line-height: 1.75;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .cad-note > li {
   position: relative;
@@ -207,33 +206,33 @@ function outcome(featureId: string): { kind: 'eligible' | 'excluded' | 'absent';
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .cad-note b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .cad-note code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-subtle);
   border-radius: 5px;
   padding: 1px 5px;
 }
 .cad-hint code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-subtle);
   border-radius: 5px;
   padding: 1px 5px;
 }
 .cad-tablewrap {
   overflow-x: auto;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 10px;
 }
 .cad-table {
   border-collapse: collapse;
@@ -252,17 +251,17 @@ function outcome(featureId: string): { kind: 'eligible' | 'excluded' | 'absent';
 .cad-table th {
   color: var(--color-muted);
   font-weight: 500;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   white-space: nowrap;
 }
 .cad-table tbody tr {
   cursor: pointer;
 }
 .cad-table tbody tr:hover {
-  background: rgba(37, 99, 235, 0.04);
+  background: var(--color-info-soft);
 }
 .cad-table tbody tr.cad-is-selected {
-  background: rgba(37, 99, 235, 0.08);
+  background: var(--color-info-soft);
 }
 .cad-table tr:last-child td {
   border-bottom: 0;
@@ -272,15 +271,16 @@ function outcome(featureId: string): { kind: 'eligible' | 'excluded' | 'absent';
 }
 .cad-raw code {
   display: block;
+  font-family: var(--font-mono);
   white-space: normal;
   word-break: break-word;
 }
 .cad-fid {
   display: block;
   margin-top: 3px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 .cad-cands {
   display: flex;
@@ -289,9 +289,9 @@ function outcome(featureId: string): { kind: 'eligible' | 'excluded' | 'absent';
   max-width: 150px;
 }
 .cad-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: rgba(15, 23, 42, 0.06);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
   color: var(--color-text);
@@ -307,53 +307,57 @@ function outcome(featureId: string): { kind: 'eligible' | 'excluded' | 'absent';
 .cad-gate-why {
   display: block;
   margin-top: 3px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.6;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
-/* 要素状态徽标：cad-is-ok / cad-is-bad 是判据，语义色保留；基础样式与 is-muted 统一成蓝底白字 */
+/* 要素状态徽标统一为浅底 + 深字 + 细描边 */
 .cad-pill {
   display: inline-block;
-  font-size: 12.5px;
-  font-weight: 600;
-  padding: 2px 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 9px;
   border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
   margin-bottom: 3px;
 }
 .cad-pill.cad-is-ok {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  color: var(--color-ok);
+  font-weight: 600;
+  border-color: rgba(21, 128, 61, 0.22);
+  background: var(--color-ok-soft);
 }
 .cad-pill.cad-is-bad {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: #d97706;
+  color: var(--color-warn);
+  font-weight: 600;
+  border-color: rgba(180, 83, 9, 0.24);
+  background: var(--color-warn-soft);
 }
 .cad-pill.cad-is-muted {
-  color: #ffffff;
-  font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  color: var(--color-muted);
+  font-weight: 500;
+  border-color: var(--color-line);
+  background: var(--color-surface-sunken);
 }
-/* 「选这一行」：与其它按钮统一成蓝底白字加粗椭圆（原来是白底细描边） */
+/* 行内选择动作采用克制描边按钮，悬停高亮钴蓝 */
 .cad-pick {
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 4px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(29, 78, 216, 0.34);
+  background: var(--color-panel);
+  color: var(--color-accent);
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .cad-pick:hover {
-  background: #1d4ed8;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
   color: #ffffff;
 }
 </style>

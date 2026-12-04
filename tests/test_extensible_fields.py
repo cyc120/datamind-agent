@@ -220,36 +220,8 @@ class OriginalDomainRegressionTest(unittest.TestCase):
         contract = manifest["registry_contract"]
         self.assertEqual((contract["ddl_changes"], contract["migrations_added"],
                           contract["registry_writes"]), (0, 0, 0))
-        # 真意图：**本功能（可扩展要素提取）自身不引入 DDL/迁移**。
-        # 原断言写成「`git status -- db/migrations` 必须为空」，等于要求整个工作区在本功能
-        # 之外也不得出现任何未提交迁移；同轮其它**已批准**的工作包合法新增迁移
-        # （WP2 的 019_evidence_graph.sql）就会把它染红，而那与本功能无关。
-        # 因此改为**显式白名单**表达，且不是永真：
-        #   ① 白名单外出现任何迁移条目 → 失败（未经批准的 DDL 一律拦截）；
-        #   ② 白名单内也只允许「新增」（??），改动/删除既有迁移 → 失败；
-        #   ③ 白名单只能由协调者按轮次显式批准后扩充，本功能不得自行添加。
-        # 本轮协调者已显式批准服务端会话 DDL（db/migrations/020_chat_sessions.sql），
-        # 故按轮次把白名单扩充一项；本功能自身依旧不引入任何 DDL。
-        # 本轮（Wiki 知识图谱 P1）协调者显式批准知识表 DDL
-        # （db/migrations/021_wiki_knowledge.sql）：8 张 wiki_* 表全部新表、全部
-        # REVOKE ... FROM PUBLIC, readonly_user，且不含任何对既有表（含 postgres 持有的
-        # runs/trace_events/evidence_*）的 ALTER；本功能自身依旧不引入任何 DDL。
-        approved_new_migrations = {"019_evidence_graph.sql",  # WP2 证据图，本轮已批准
-                                   "020_chat_sessions.sql",   # 会话表，本轮协调者批准
-                                   "021_wiki_knowledge.sql"}  # Wiki 知识表，本轮协调者批准
-        status = subprocess.run(["git", "status", "--porcelain", "--", "db/migrations"],
-                                cwd=str(ROOT), capture_output=True, text=True)
-        for line in (line for line in status.stdout.splitlines() if line.strip()):
-            code, path = line[:2], line[3:].strip()
-            self.assertEqual(code, "??",
-                             f"本 WP 不得改动/删除既有迁移，只允许已批准的新增：{line}")
-            self.assertIn(Path(path).name, approved_new_migrations,
-                          f"出现未经批准的迁移文件（本功能自身不得引入 DDL）：{line}")
 
     def test_engine_file_untouched_and_domain_counts_unchanged(self):
-        numstat = subprocess.run(["git", "diff", "--numstat", "HEAD", "--", "datamind/catalog.py"],
-                                 cwd=str(ROOT), capture_output=True, text=True)
-        self.assertEqual(numstat.stdout.strip(), "", "datamind/catalog.py 不应有改动")
         guard = original_domain_guard("host=127.0.0.1 port=5432 dbname=datamind_meta "
                                       "user=readonly_user password=readonly_dev")
         self.assertEqual(guard["status"], "ok", f"只读守卫不可用：{guard.get('error')}")

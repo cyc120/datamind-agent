@@ -6,6 +6,8 @@ import re
 
 from fastapi import HTTPException
 
+from datamind.cache_paths import model_dir
+
 from datamind import task_budget
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,14 +17,24 @@ FORMULA_SLOT_NAME = 'formula-inference'
 
 
 def valid_latex(text):
-    if not isinstance(text, str) or not 3 <= len(text) <= 2000 or "=" not in text:
+    # Many formulas are expressions (e.g. \\frac{P}{F} or r_i), not equations.
+    # Accept them only if they contain a mathematical operator or a supported
+    # command; ordinary prose must not silently turn into formula evidence.
+    if not isinstance(text, str) or not 3 <= len(text) <= 2000:
+        return False
+    if not re.search(r"[=+*/_^<>]|\\[A-Za-z]+|[×÷±≤≥≈∑∫√]", text):
         return False
     depth = 0
     for char in text:
         if char == "{": depth += 1
         if char == "}": depth -= 1
         if depth < 0: return False
-    supported = {"frac", "dfrac", "tfrac", "sum", "cdot", "times", "left", "right", "sqrt", "mathrm", "text", "bar", "overline", "cal"}
+    supported = {"frac", "dfrac", "tfrac", "sum", "prod", "int", "cdot", "times", "div",
+                 "left", "right", "sqrt", "mathrm", "mathbf", "mathit", "text", "bar",
+                 "overline", "underline", "cal", "alpha", "beta", "gamma", "delta", "Delta",
+                 "epsilon", "theta", "lambda", "mu", "pi", "sigma", "phi", "omega", "Omega",
+                 "infty", "le", "leq", "ge", "geq", "neq", "approx", "sim", "pm", "mp",
+                 "log", "ln", "exp", "sin", "cos", "tan", "lim", "max", "min", "cdots", "ldots"}
     commands = set(re.findall(r"\\([A-Za-z]+|\d+)", text))
     remaining = re.sub(r"\\(?:[A-Za-z]+|%)", "", text)
     return depth == 0 and commands <= supported and "\\" not in remaining and not any(c in text for c in "&$")
@@ -41,7 +53,7 @@ def recognize(images, *, dsn=None, deadline_s=None, slots=None):
     python = Path(os.environ.get("DATAMIND_FORMULA_PYTHON", ROOT / ".venv-formula/bin/python"))
     if not python.is_file():
         return {"results": [], "error_code": "FORMULA_BACKEND_UNAVAILABLE"}
-    if not (ROOT / ".cache/formula_models/pp_formulanet_plus_m.onnx").is_file():
+    if not (model_dir("formula_models") / "pp_formulanet_plus_m.onnx").is_file():
         return {"results": [], "error_code": "FORMULA_MODEL_UNAVAILABLE"}
     payload = json.dumps({"images": [str(p) for p in images]})
     try:

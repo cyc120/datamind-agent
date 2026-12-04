@@ -10,9 +10,13 @@ ingest.py — 知识库摄取管线（里程碑 M6/M7 简化版）
 
 用法: py -3.13 ingestion/ingest.py [--reset]
 """
+from contextlib import ExitStack
 import argparse
 import hashlib
 import json
+import math
+import os
+import time
 import uuid
 import sys
 from pathlib import Path
@@ -26,11 +30,17 @@ from qdrant_client.models import Distance, PointStruct, VectorParams
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from datamind.cache import formula_workspace
+from datamind.cache_paths import model_dir
+
+from datamind.page_images import page_image_root
+
 from datamind import task_budget
 from ingestion import formula, facts
+from ingestion.pdf_geometry import displayed_native_bbox
 KB_DIR = ROOT / "data" / "knowledge_base"
 OHR_DIR = ROOT / "data" / "ohr_bench_samples"
-PAGE_IMG_DIR = ROOT / "data" / "object_store" / "page_images"
+PAGE_IMG_DIR = page_image_root()
 
 PG = dict(host="localhost", port=5432, user="datamind_app",
           password="datamind_app_dev", dbname="datamind_meta")
@@ -41,12 +51,13 @@ QDRANT = "http://localhost:6333"
 COLLECTION = "datamind_knowledge"
 EMBED_MODEL = "BAAI/bge-small-zh-v1.5"
 EMBED_DIM = 512
-EMBED_CACHE = ROOT / ".cache" / "fastembed"
+EMBED_CACHE = model_dir("fastembed")
 
 CHUNK_TARGET = 500   # 字符（中文）
 CHUNK_MAX = 800
 CHUNK_OVERLAP = 80
-PARSER_VERSION = "pdf-ocr-0.4"
+PARSER_VERSION = "pdf-ocr-0.6"
+OHR_PARSER_VERSION = "pdf-ocr-0.5"
 
 # ---------- 摄取顺序协议（审计 F10 / outbox-lite，不引入新表） ----------
 # 依据（实测，不是推测）：`document_assets` 上**没有** status 的 CHECK 约束
@@ -147,7 +158,10 @@ def _ensure_pdf_adapter():
     """
     from datamind import parse_contract
 
-    from .plugins import default_context
+    # 必须用绝对导入：ingest.py 由 start_local.sh / reset_demo.sh 以**脚本**方式运行，
+    # 此时 __package__ 为空，`from .plugins import ...` 会抛 ImportError: attempted
+    # relative import with no known parent package（冷启动首次解析 PDF 时才暴露）。
+    from ingestion.plugins import default_context
 
     default_context()
     if _PDF_ADAPTER not in parse_contract.registered_adapters():
@@ -212,7 +226,10 @@ def _ensure_ohr_adapter():
     """
     from datamind import parse_contract
 
-    from .plugins import default_context
+    # 必须用绝对导入：ingest.py 由 start_local.sh / reset_demo.sh 以**脚本**方式运行，
+    # 此时 __package__ 为空，`from .plugins import ...` 会抛 ImportError: attempted
+    # relative import with no known parent package（冷启动首次解析 PDF 时才暴露）。
+    from ingestion.plugins import default_context
 
     default_context()
     if OHR_ADAPTER not in parse_contract.registered_adapters():
@@ -244,10 +261,11 @@ MARK_TERMINAL_SQL = """UPDATE document_assets SET status=%s, needs_review=%s, pa
     WHERE document_id=%s"""
 
 
-def register_asset(cur, *, doc_id, title, collection, file_type, origin, sha256, object_uri):
+def register_asset(cur, *, doc_id, title, collection, file_type, origin, sha256, object_uri,
+                   parser_version=PARSER_VERSION):
     """F08: 登记/开新版本，状态只从 ASSET_STATUS_WRITES 取（这里恒为不可检索）。"""
     cur.execute(REGISTER_ASSET_SQL, (doc_id, title, collection, file_type, origin, sha256,
-                                     object_uri, 0, "zh", ["public"], None, None, PARSER_VERSION,
+                                     object_uri, 0, "zh", ["public"], None, None, parser_version,
                                      NON_SEARCHABLE_STATUS))
 
 
@@ -268,7 +286,7 @@ def mark_asset_status(cur, doc_id, status, *, parser_version=PARSER_VERSION, ter
                                     parser_version, doc_id))
 
 
-def _block_row(block, doc_id):
+def _block_row(block, doc_id, parser_version=PARSER_VERSION):
     """Row for `document_blocks`; unchanged historical shape (no contract columns).
 
     `bbox` is written as SQL NULL when the producer has no geometry (the OHR-Bench JSON
@@ -279,7 +297,7 @@ def _block_row(block, doc_id):
             json.dumps(bbox) if bbox is not None else None, block["block_type"], block["text"],
             json.dumps(block["table_cells"], ensure_ascii=False) if block.get("table_cells") else None,
             block.get("formula_latex"), block["reading_order"], block.get("heading_level"),
-            block.get("ocr_confidence"), PARSER_VERSION,
+            block.get("ocr_confidence"), parser_version,
             hashlib.sha256(block["text"].encode()).hexdigest())
 
 
@@ -371,36 +389,371 @@ def _ohr_contract_summary(record, json_path, doc_id, blocks, source_version):
     try:
         result = parse_contract.dispatch(OHR_MEDIA_TYPE, record=record, doc_id=doc_id,
                                          source_name=Path(json_path).name,
-                                         parser_version=PARSER_VERSION,
+                                         parser_version=OHR_PARSER_VERSION,
                                          source_version=source_version)
     except HTTPException as error:
         return _contract_error_summary(version, error, blocks)
     return _carry_and_summarize(result, blocks, OHR_ADAPTER)
 
 
+def _image_ocr_settings(max_regions, budget_seconds):
+    def bounded(value, env, default, low, high, cast):
+        try:
+            number = cast(value if value is not None else os.getenv(env, default))
+            if not math.isfinite(number) or not low <= number <= high:
+                raise ValueError()
+            return number
+        except (ValueError, TypeError, OverflowError):
+            return default
+    return (bounded(max_regions, 'DATAMIND_IMAGE_OCR_MAX_REGIONS', 12, 0, 64, int),
+            bounded(budget_seconds, 'DATAMIND_IMAGE_OCR_BUDGET_SECONDS', 8.0, 0, 120, float))
+
+
+def _image_ocr_deadline(parse_started):
+    deadline = parse_started + 20.0
+    try:
+        wave_deadline = float(os.environ['DATAMIND_UPLOAD_DEADLINE_MONOTONIC'])
+        wave_budget = float(os.environ.get('DATAMIND_UPLOAD_BUDGET_SECONDS', '45'))
+        if math.isfinite(wave_deadline) and math.isfinite(wave_budget) and wave_budget > 0:
+            deadline = min(deadline, wave_deadline - max(6.0, wave_budget * .25))
+    except (ValueError, KeyError, OverflowError):
+        pass
+    return deadline
+
+
+def _mixed_page_image_ocr(pdf_path, page, page_no, image_blocks, native_blocks,
+                          summary, *, dsn=None, slots=None):
+    """Best-effort bounded OCR of significant embedded images on a native-text page."""
+    from ingestion import ocr
+
+    limits = summary['limits']
+    seen = []
+    page_attempted = 0
+    native = [pymupdf.Rect(b['bbox']) for b in native_blocks]
+    def ratio(image):
+        rect = pymupdf.Rect(image['bbox'])
+        return rect.width / max(rect.height, 1)
+    for image in sorted(image_blocks, key=ratio, reverse=True):
+        summary['total_regions'] += 1
+        rect = pymupdf.Rect(image['bbox']) & page.rect
+        entry = {'page_no': page_no, 'bbox': [round(float(x), 2) for x in rect],
+                 'status': 'skipped', 'reason': None, 'blocks': 0}
+        reason = None
+        if page.rotation:
+            reason = 'OCR_ROTATED_PAGE_UNSUPPORTED'
+        elif rect.is_empty or rect.is_infinite or rect.width < 24 or rect.height < 24:
+            reason = 'OCR_REGION_TOO_SMALL'
+        elif rect.get_area() > page.rect.get_area() * .25:
+            # Large page backgrounds often contain incidental text unrelated to content.
+            reason = 'OCR_REGION_TOO_LARGE'
+        elif math.ceil(rect.width * ocr.OCR_DPI / 72) * math.ceil(rect.height * ocr.OCR_DPI / 72) > limits['max_pixels']:
+            reason = 'OCR_REGION_PIXEL_LIMIT'
+        elif any((rect & other).get_area() / max(min(rect.get_area(), other.get_area()), 1) >= .8 for other in seen):
+            reason = 'OCR_REGION_DUPLICATE'
+        elif sum((rect & other).get_area() for other in native) / max(rect.get_area(), 1) >= .35:
+            reason = 'OCR_REGION_TEXT_OVERLAY'
+        elif page_attempted >= limits['max_regions_per_page']:
+            reason = 'OCR_REGION_PAGE_LIMIT'
+        elif summary['attempted_regions'] >= limits['max_regions']:
+            reason = 'OCR_REGION_COUNT_LIMIT'
+        elif min(limits['budget_seconds'] - summary['_elapsed_seconds'],
+                 summary['_soft_deadline'] - time.monotonic()) < .5:
+            reason = 'OCR_REGION_BUDGET_EXHAUSTED'
+        if not rect.is_empty and not rect.is_infinite:
+            seen.append(rect)
+        if reason:
+            entry['reason'] = reason
+            summary['skipped_regions'] += 1
+        else:
+            summary['attempted_regions'] += 1
+            page_attempted += 1
+            started = time.monotonic()
+            try:
+                candidate, _ = ocr.region_blocks_bounded(pdf_path, page_no, list(rect),
+                    deadline_s=min(3.0, limits['budget_seconds'] - summary['_elapsed_seconds'],
+                                   summary['_soft_deadline'] - started),
+                    dsn=dsn, slots=slots)
+                accepted = []
+                for block in candidate:
+                    r = pymupdf.Rect(block['bbox'])
+                    if r.is_empty or r.is_infinite or not rect.contains(r):
+                        continue
+                    if any((r & n).get_area() / max(r.get_area(), 1) > .5 for n in native):
+                        continue
+                    accepted.append(block)
+                entry['status'] = 'recognized' if accepted else 'empty'
+                entry['blocks'] = len(accepted)
+                summary['_blocks'].extend(accepted)
+                summary['recognized_regions'] += bool(accepted)
+                summary['recognized_blocks'] += len(accepted)
+            except Exception as error:
+                entry['status'] = 'failed'
+                entry['reason'] = getattr(error, 'code', None) or 'OCR_FAILED'
+                summary['failed_regions'] += 1
+            finally:
+                summary['_elapsed_seconds'] += time.monotonic() - started
+        if len(summary['regions']) < 256:
+            summary['regions'].append(entry)
+        else:
+            summary['regions_truncated'] = True
+
+
+def _image_page_priority(page, images, native_blocks):
+    """Prefer wide, non-overlay images that may carry formula or text lines."""
+    if page.rotation:
+        return 0.0
+    native = [pymupdf.Rect(b['bbox']) for b in native_blocks]
+    best = 0.0
+    for image in images:
+        r = pymupdf.Rect(image['bbox']) & page.rect
+        if r.is_empty or r.is_infinite or r.width < 24 or r.height < 24:
+            continue
+        if r.get_area() > page.rect.get_area() * .25:
+            continue
+        if math.ceil(r.width * 240 / 72) * math.ceil(r.height * 240 / 72) > 4_000_000:
+            continue
+        if sum((r & other).get_area() for other in native) / max(r.get_area(), 1) >= .35:
+            continue
+        best = max(best, r.width / r.height)
+    return best
+
+
+def _valid_pdf_checkpoint(payload, page, page_no):
+    """Treat cached page data as untrusted until its shape and coordinates validate."""
+    if not isinstance(payload, dict):
+        return None
+    blocks, detail = payload.get('blocks'), payload.get('detail')
+    candidates, images = payload.get('formula_candidates'), payload.get('image_page')
+    digest = payload.get('page_image_sha256')
+    if (not isinstance(blocks, list) or not isinstance(detail, dict)
+            or detail.get('page_no') != page_no or detail.get('error_code')
+            or not isinstance(candidates, list) or len(candidates) > 6
+            or not isinstance(digest, str) or len(digest) != 64
+            or any(c not in '0123456789abcdef' for c in digest)):
+        return None
+
+    def valid_box(value):
+        if not isinstance(value, (tuple, list)) or len(value) != 4:
+            return False
+        try:
+            x0, y0, x1, y1 = [float(v) for v in value]
+        except (ValueError, TypeError, OverflowError):
+            return False
+        return (all(math.isfinite(v) for v in (x0, y0, x1, y1)) and
+                0 <= x0 < x1 <= page.rect.width and 0 <= y0 < y1 <= page.rect.height)
+
+    for block in blocks:
+        if (not isinstance(block, dict) or block.get('page_no') != page_no
+                or block.get('block_type') not in ('paragraph', 'title', 'table', 'figure', 'formula')
+                or not isinstance(block.get('text'), str) or not valid_box(block.get('bbox'))):
+            return None
+        heading, cells = block.get('heading_level'), block.get('table_cells')
+        confidence, latex = block.get('ocr_confidence'), block.get('formula_latex')
+        if (heading is not None and (type(heading) is not int or not 1 <= heading <= 6)):
+            return None
+        if cells is not None and not isinstance(cells, dict):
+            return None
+        if (confidence is not None and (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                                        or not math.isfinite(confidence) or not 0 <= confidence <= 1)):
+            return None
+        if latex is not None and not isinstance(latex, str):
+            return None
+    if images is not None:
+        if (not isinstance(images, dict) or not isinstance(images.get('images'), list)
+                or not isinstance(images.get('native'), list)
+                or not isinstance(images.get('priority'), (int, float))
+                or not math.isfinite(images['priority'])):
+            return None
+        if any(not isinstance(item, dict) or not valid_box(item.get('bbox'))
+               for item in images['images'] + images['native']):
+            return None
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            return None
+        index, image_index, image_digest = (candidate.get('block_index'), candidate.get('image_index'),
+                                             candidate.get('image_sha256'))
+        if (type(index) is not int or not 0 <= index < len(blocks)
+                or blocks[index].get('block_type') != 'figure' or type(image_index) is not int or image_index < 0
+                or not isinstance(image_digest, str) or len(image_digest) != 64
+                or any(c not in '0123456789abcdef' for c in image_digest)):
+            return None
+    if payload.get('ocr_model') is not None and not isinstance(payload['ocr_model'], dict):
+        return None
+    try:
+        from datamind import parse_contract
+        parse_contract.from_pdf_blocks(blocks, page_sizes={page_no: (page.rect.width, page.rect.height)},
+                                       parser_version=PARSER_VERSION, document_id='checkpoint-validation',
+                                       source_version='a' * 64)
+    except Exception:
+        return None
+    return payload
+
+
+def _save_pdf_checkpoint(cache, page, page_no, blocks, detail, ocr_model, image_page,
+                         formula_candidates, page_image_sha256):
+    # Failed/incomplete pages must be attempted again after a restart.
+    if detail.get('error_code') or 'PDF_TABLE_EXTRACTION_FAILED' in (detail.get('warnings') or []):
+        return False
+    payload = {'blocks': blocks, 'detail': detail, 'ocr_model': ocr_model,
+               'image_page': image_page, 'formula_candidates': formula_candidates,
+               'page_image_sha256': page_image_sha256}
+    if _valid_pdf_checkpoint(payload, page, page_no) is None:
+        return False
+    def valid_existing(stored):
+        if _valid_pdf_checkpoint(stored, page, page_no) is None:
+            return False
+        candidates = stored['formula_candidates']
+        if not candidates:
+            return True
+        try:
+            originals = page.get_text('dict')['blocks']
+            for candidate in candidates:
+                index = candidate['image_index']
+                if index >= len(originals) or originals[index].get('type') != 1:
+                    return False
+                image = originals[index].get('image')
+                if not isinstance(image, bytes) or hashlib.sha256(image).hexdigest() != candidate['image_sha256']:
+                    return False
+            return True
+        except Exception:
+            return False
+    try:
+        cache.save(page_no, payload, validate=valid_existing)
+        return _valid_pdf_checkpoint(cache.load(page_no), page, page_no) is not None
+    except (OSError, ValueError, TypeError, RecursionError):
+        # A too-large or unwritable checkpoint must never break normal parsing.
+        return False
+
+
+def _restore_formula_candidates(figure_inputs, page_blocks, candidates, page, page_no, crop_dir,
+                                *, raw_blocks=None):
+    needed = candidates[:max(0, 6 - len(figure_inputs))]
+    if not needed:
+        return True
+    try:
+        raw_blocks = raw_blocks if raw_blocks is not None else page.get_text('dict')['blocks']
+    except Exception:
+        return False
+    data = []
+    for candidate in needed:
+        index = candidate['image_index']
+        if index >= len(raw_blocks) or raw_blocks[index].get('type') != 1:
+            return False
+        image = raw_blocks[index].get('image')
+        if not isinstance(image, bytes) or hashlib.sha256(image).hexdigest() != candidate['image_sha256']:
+            return False
+        data.append((candidate, image))
+    for candidate, image in data:
+        figure = page_blocks[candidate['block_index']]
+        crop_path = crop_dir / f"page-{page_no}-figure-{len(figure_inputs)}.png"
+        import tempfile
+        fd, temporary = tempfile.mkstemp(prefix='.formula-', suffix='.tmp', dir=crop_dir)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(image)
+            os.replace(temporary, crop_path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        figure_inputs.append((figure, crop_path))
+    return True
+
+
 def parse_pdf(pdf_path: Path, doc_id: str, ocr_proxy: Path | None = None, *, include_quality=False,
               ocr_engine=None, formula_engine=None, formula_dsn=None, formula_slots=None,
-              formula_deadline=None, ocr_dsn=None, ocr_deadline=None, ocr_slots=None):
+              formula_deadline=None, ocr_dsn=None, ocr_deadline=None, ocr_slots=None,
+              image_ocr_max_regions=None, image_ocr_budget_seconds=None, checkpoint=False):
     """Parse native text or original pixels. Reference text is never an input."""
     if ocr_proxy is not None:
         raise ValueError("OCR_REFERENCE_INPUT_FORBIDDEN")
+    digest = sha256_file(pdf_path)
+    with ExitStack() as resources:
+        crop_dir = resources.enter_context(formula_workspace(doc_id, digest))
+        return _parse_pdf(pdf_path, doc_id, digest, crop_dir, resources, include_quality=include_quality,
+                          ocr_engine=ocr_engine, formula_engine=formula_engine, formula_dsn=formula_dsn,
+                          formula_slots=formula_slots, formula_deadline=formula_deadline, ocr_dsn=ocr_dsn,
+                          ocr_deadline=ocr_deadline, ocr_slots=ocr_slots, image_ocr_max_regions=image_ocr_max_regions,
+                          image_ocr_budget_seconds=image_ocr_budget_seconds, checkpoint=checkpoint)
+
+
+def _parse_pdf(pdf_path, doc_id, digest, crop_dir, resources, *, include_quality, ocr_engine,
+               formula_engine, formula_dsn, formula_slots, formula_deadline, ocr_dsn, ocr_deadline,
+               ocr_slots, image_ocr_max_regions, image_ocr_budget_seconds, checkpoint):
+    parse_started = time.monotonic()
     blocks = []
     detail = {"pages": [], "formula_candidates": [], "reference_inputs_used": False,
-              "parser_version": PARSER_VERSION, "source_sha256": sha256_file(pdf_path),
+              "parser_version": PARSER_VERSION, "source_sha256": digest,
               "quality_calibration": "not_calibrated", "note": "原生 PDF 文本/图片与原扫描像素解析"}
-    doc = pymupdf.open(pdf_path)
+    max_regions, budget_seconds = _image_ocr_settings(image_ocr_max_regions, image_ocr_budget_seconds)
+    image_ocr = {'total_regions': 0, 'attempted_regions': 0, 'recognized_regions': 0,
+                 'recognized_blocks': 0, 'skipped_regions': 0, 'failed_regions': 0,
+                 'regions': [], 'regions_truncated': False,
+                 'limits': {'max_regions': max_regions, 'max_regions_per_page': 1,
+                            'budget_seconds': budget_seconds, 'max_pixels': 4_000_000},
+                 '_elapsed_seconds': 0.0, '_soft_deadline': _image_ocr_deadline(parse_started), '_blocks': []}
+    doc = resources.enter_context(pymupdf.open(pdf_path))
     page_count = len(doc)
+
+    # Cache only the production parser: injected engines used by tests or other callers
+    # are arbitrary Python objects and have no trustworthy reproducible identity.
+    checkpoints = None
+    if checkpoint and ocr_engine is None and formula_engine is None and page_count <= 10000:
+        from ingestion import pdf_checkpoint
+        settings = pdf_checkpoint.current_settings()
+        settings['page_options'] = {'ocr_deadline': ocr_deadline, 'ocr_slots': ocr_slots,
+                                    'formula_deadline': formula_deadline, 'formula_slots': formula_slots}
+        if settings.get('fingerprint_complete', True) and all(model.get('sha256') for model in settings['models']):
+            checkpoints = pdf_checkpoint.PageCheckpoints(detail['source_sha256'], PARSER_VERSION,
+                                                           document_id=doc_id, settings=settings)
+            resources.enter_context(checkpoints.lease())
+    checkpoint_pages = 0
 
     # 页面截图（供前端证据定位）
     img_dir = PAGE_IMG_DIR / doc_id
     img_dir.mkdir(parents=True, exist_ok=True)
-    for pno in range(page_count):
-        pix = doc[pno].get_pixmap(dpi=110)
-        (img_dir / f"page_{pno + 1:03d}.png").write_bytes(pix.tobytes("png"))
-
     figure_inputs = []
+    image_ocr_pages = []
     for pno in range(page_count):
         page = doc[pno]
+        page_no = pno + 1
+        cached = checkpoints.load(page_no) if checkpoints else None
+        cached = _valid_pdf_checkpoint(cached, page, page_no)
+        image_path = img_dir / f"page_{page_no:03d}.png"
+        if not cached or not image_path.is_file() or sha256_file(image_path) != cached.get('page_image_sha256'):
+            pix = page.get_pixmap(dpi=110)
+            image_data = pix.tobytes('png')
+            # Atomic replacement prevents a killed worker leaving a partial screenshot.
+            import tempfile
+            fd, temporary = tempfile.mkstemp(prefix='.page-', suffix='.tmp', dir=img_dir)
+            try:
+                with os.fdopen(fd, 'wb') as stream:
+                    stream.write(image_data)
+                os.replace(temporary, image_path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+            image_sha = hashlib.sha256(image_data).hexdigest()
+        else:
+            image_sha = cached['page_image_sha256']
+        if cached and not _restore_formula_candidates(figure_inputs, cached['blocks'],
+                cached['formula_candidates'], page, page_no, crop_dir):
+            cached = None
+        if cached:
+            page_blocks = cached['blocks']
+            blocks.extend(page_blocks)
+            detail['pages'].append(cached['detail'])
+            if cached.get('ocr_model') is not None:
+                detail['ocr_model'] = cached['ocr_model']
+            if cached.get('image_page'):
+                info = cached['image_page']
+                image_ocr_pages.append((page_no, info['images'], info['native'], info['priority']))
+            checkpoint_pages += 1
+            pdf_checkpoint.report_progress(checkpoints, checkpoint_pages, page_count)
+            continue
+        page_block_start = len(blocks)
+        page_formula_candidates = []
+        page_image_info = None
+        page_ocr_model = None
         tpage = page
         native_chars = len(page.get_text().strip())
         if native_chars < 30:
@@ -414,31 +767,66 @@ def parse_pdf(pdf_path: Path, doc_id: str, ocr_proxy: Path | None = None, *, inc
                 else:
                     page_ocr, page_detail = ocr.page_blocks(page, pno + 1, ocr=ocr_engine)
                 blocks.extend(page_ocr)
-                detail["ocr_model"] = ocr.model_manifest(ocr_engine)
+                page_ocr_model = ocr.model_manifest(ocr_engine)
+                detail["ocr_model"] = page_ocr_model
                 detail["pages"].append(page_detail)
             except Exception as exc:
-                detail["pages"].append({"page_no": pno + 1, "route": "pixel_ocr",
-                                        "error_code": getattr(exc, "code", None) or "OCR_FAILED",
-                                        "exception_type": type(exc).__name__})
+                page_detail = {"page_no": pno + 1, "route": "pixel_ocr",
+                               "error_code": getattr(exc, "code", None) or "OCR_FAILED",
+                               "exception_type": type(exc).__name__}
+                detail["pages"].append(page_detail)
+            if checkpoints and _save_pdf_checkpoint(checkpoints, page, page_no,
+                    blocks[page_block_start:], page_detail, page_ocr_model, None, [], image_sha):
+                checkpoint_pages += 1
+                pdf_checkpoint.report_progress(checkpoints, checkpoint_pages, page_count)
             continue
-        detail["pages"].append({"page_no": pno + 1, "route": "native_text", "native_chars": native_chars})
+        page_detail = {"page_no": pno + 1, "route": "native_text", "native_chars": native_chars}
+        detail["pages"].append(page_detail)
+
+        def native_bbox(bbox):
+            # get_text() reports unrotated crop-box coordinates. Page images and
+            # find_tables() use displayed coordinates, so convert exactly once.
+            box = displayed_native_bbox(page, bbox)
+            if box is None:
+                page_detail.setdefault("warnings", []).append("PDF_NATIVE_BBOX_UNAVAILABLE")
+            return box
 
         # ---- 原生文本页表格识别 ----
-        tables = None
+        # PyMuPDF find_tables() on a rotated, cropped page can silently reset its
+        # crop box and return a partial table. Detect in the unrotated crop instead,
+        # copy table contents while that page state is active, and restore the page
+        # before processing text or rendering. Table bbox is then transformed once
+        # to the same displayed coordinate system as the page image.
+        original_rotation, original_crop = page.rotation, pymupdf.Rect(page.cropbox)
+        original_matrix, displayed_rect = pymupdf.Matrix(page.rotation_matrix), pymupdf.Rect(page.rect)
+        table_candidates = []
         try:
+            if original_rotation:
+                page.set_rotation(0)
             tables = tpage.find_tables()
+            for tab in tables.tables:
+                table_candidates.append((tab.bbox, tab.to_markdown(clean=False), tab.extract(),
+                                         tab.row_count, tab.col_count))
         except Exception:
-            pass
+            page_detail.setdefault("warnings", []).append("PDF_TABLE_EXTRACTION_FAILED")
+        finally:
+            if page.cropbox != original_crop:
+                page.set_cropbox(original_crop)
+            if page.rotation != original_rotation:
+                page.set_rotation(original_rotation)
         table_bboxes = []
-        for ti, tab in enumerate(tables.tables if tables else []):
-            bbox = tab.bbox
+        for raw_bbox, markdown, cells, n_rows, n_cols in table_candidates:
+            rect = (pymupdf.Rect(raw_bbox) * original_matrix) & displayed_rect
+            if rect.is_empty or rect.is_infinite:
+                page_detail.setdefault("warnings", []).append("PDF_TABLE_BBOX_UNAVAILABLE")
+                continue
+            bbox = list(rect)
             table_bboxes.append(bbox)
-            cells = tab.extract()
             blocks.append({
                 "page_no": pno + 1, "block_type": "table",
-                "bbox": [round(x, 1) for x in bbox],
-                "text": tab.to_markdown(clean=False).replace("\x00", ""),
-                "table_cells": {"n_rows": tab.row_count, "n_cols": tab.col_count,
+                "bbox": bbox,
+                "text": markdown.replace("\x00", ""),
+                "table_cells": {"n_rows": n_rows, "n_cols": n_cols,
                                 "cells": [[("" if v is None else str(v).replace("\x00", ""))
                                            for v in row] for row in cells]},
                 "ocr_confidence": None,
@@ -446,22 +834,24 @@ def parse_pdf(pdf_path: Path, doc_id: str, ocr_proxy: Path | None = None, *, inc
 
         # ---- 文本块 ----
         d = tpage.get_text("dict")
-        for blk in d["blocks"]:
+        for image_index, blk in enumerate(d["blocks"]):
             if blk["type"] != 0:
                 if blk["type"] == 1:
-                    figure = {"page_no": pno + 1, "block_type": "figure", "bbox": list(blk["bbox"]),
+                    box = native_bbox(blk["bbox"])
+                    if box is None:
+                        continue
+                    figure = {"page_no": pno + 1, "block_type": "figure", "bbox": box,
                               "text": "", "heading_level": None, "table_cells": None, "ocr_confidence": None}
                     blocks.append(figure)
                     bb = pymupdf.Rect(blk["bbox"])
-                    if bb.width > 2 * bb.height and bb.height < page.rect.height * .15 and len(figure_inputs) < 6:
-                        crop_dir = ROOT / ".cache/formula" / detail["source_sha256"]
-                        crop_dir.mkdir(parents=True, exist_ok=True)
-                        crop_path = crop_dir / f"page-{pno+1}-figure-{len(figure_inputs)}.png"
-                        crop_path.write_bytes(blk["image"])
-                        figure_inputs.append((figure, crop_path))
+                    if bb.width > 2 * bb.height and bb.height < page.rect.height * .15 and len(page_formula_candidates) < 6:
+                        page_formula_candidates.append({'block_index': len(blocks) - page_block_start - 1,
+                            'image_index': image_index, 'image_sha256': hashlib.sha256(blk['image']).hexdigest()})
                 continue
             # 跳过落入表格区域的块
-            bb = blk["bbox"]
+            bb = native_bbox(blk["bbox"])
+            if bb is None:
+                continue
             if any(not (bb[2] < tb[0] or bb[0] > tb[2] or bb[3] < tb[1] or bb[1] > tb[3])
                    for tb in table_bboxes):
                 continue
@@ -478,12 +868,51 @@ def parse_pdf(pdf_path: Path, doc_id: str, ocr_proxy: Path | None = None, *, inc
             blocks.append({
                 "page_no": pno + 1,
                 "block_type": {1: "title", 2: "title", 3: "title"}.get(level, "paragraph"),
-                "bbox": [round(x, 1) for x in bb],
+                "bbox": bb,
                 "text": text,
                 "heading_level": level or None,
                 "table_cells": None,
                 "ocr_confidence": None,
             })
+
+        image_blocks = [block for block in d['blocks'] if block['type'] == 1]
+        if image_blocks:
+            # Retain only coordinates, not embedded image bytes or PyMuPDF page objects.
+            images = [{'bbox': box} for block in image_blocks
+                      if (box := displayed_native_bbox(page, block['bbox'])) is not None]
+            native = [{'bbox': box} for block in d['blocks'] if block['type'] == 0
+                      if (box := displayed_native_bbox(page, block['bbox'])) is not None]
+            priority = _image_page_priority(page, images, native)
+            page_image_info = {'images': images, 'native': native, 'priority': priority}
+            image_ocr_pages.append((page_no, images, native, priority))
+
+        page_blocks = blocks[page_block_start:]
+        _restore_formula_candidates(figure_inputs, page_blocks, page_formula_candidates,
+                                    page, page_no, crop_dir, raw_blocks=d['blocks'])
+        if checkpoints and _save_pdf_checkpoint(checkpoints, page, page_no, page_blocks,
+                page_detail, None, page_image_info, page_formula_candidates, image_sha):
+            checkpoint_pages += 1
+            pdf_checkpoint.report_progress(checkpoints, checkpoint_pages, page_count)
+
+    if checkpoints:
+        pdf_checkpoint.report_progress(checkpoints, checkpoint_pages, page_count,
+                                       state='complete' if checkpoint_pages == page_count else 'in_progress',
+                                       final=True)
+
+    # Allocate a second slot per page only for small documents, where a strict single
+    # region cap would discard work while the global budget still has room. For many
+    # candidate pages, one per page keeps the bounded pass geographically diverse.
+    candidate_pages = sum(priority > 0 for _, _, _, priority in image_ocr_pages)
+    if 0 < candidate_pages <= 2:
+        image_ocr['limits']['max_regions_per_page'] = 2
+    for page_no, images, native, _ in sorted(image_ocr_pages, key=lambda item: -item[3]):
+        _mixed_page_image_ocr(pdf_path, doc[page_no - 1], page_no, images, native,
+                              image_ocr, dsn=ocr_dsn, slots=ocr_slots)
+
+    blocks.extend(image_ocr.pop('_blocks'))
+    image_ocr.pop('_elapsed_seconds')
+    image_ocr.pop('_soft_deadline')
+    detail['image_ocr'] = image_ocr
 
     if figure_inputs:
         parsed = (formula_engine or (lambda crops: formula.recognize(
@@ -510,14 +939,100 @@ def parse_pdf(pdf_path: Path, doc_id: str, ocr_proxy: Path | None = None, *, inc
         # Assigned here so the contract mapping and the database row share one identity.
         b["block_id"] = f"blk-{md5(doc_id + str(i))}"
     detail["parse_contract"] = _contract_summary(doc, pdf_path, doc_id, blocks, detail)
-    doc.close()
     return (blocks, page_count, detail) if include_quality else (blocks, page_count)
 
 
 # ============================================================
 # 切片（标题树 + 段落聚合 + 表格独立切片）
 # ============================================================
+def heading_like(text):
+    """Whether a `title` block can name a section, or is a stray glyph from a figure.
+
+    Slide decks label chart axes, figure legends and formula symbols as titles with
+    `heading_level=1` (`A`, `P`, `1`, `38`, `()()`, `iAPn`). Letting those name sections
+    writes nonsense into every following chunk's `section_path` and emits one near-empty
+    chunk per symbol, so a title only starts a section when it carries real text:
+
+    * fewer than two letters is a fragment — digits and punctuation are not letters;
+    * a Latin-only title must be a real word (5+ letters) or a multi-word label, which keeps
+      `iAPn` / `enr` / `AF` out while `Introduction` / `Chapter 1` stay in;
+    * any non-ASCII letter (CJK) counts as real text, so `利率` and `一、利息的含义` stay in.
+
+    A title that fails this stays a **block** (nothing is dropped or rewritten); it is only
+    interpreted as body text here, so it merges into the surrounding chunk instead of
+    becoming a section of its own.
+    """
+    stripped = text.strip() if isinstance(text, str) else ''
+    letters = [ch for ch in stripped if ch.isalpha()]
+    if len(letters) < 2:
+        return False
+    if any(not ch.isascii() for ch in letters):
+        return True
+    return ' ' in stripped or any(len(token) >= 5 for token in stripped.split())
+
+
 def build_chunks(blocks, doc_id):
+    # A slide can use a large font for every line; font size alone then labels
+    # sentences as headings. Keep the persisted blocks untouched and interpret
+    # only clear list sentences / indented line continuations as text here.
+    # Numbered sections, standalone headings and formats without pages retain
+    # their original heading hierarchy.
+    import re
+    numbered_heading = re.compile(
+        r'^(?:第[一二三四五六七八九十百\d]+[章节篇]|[一二三四五六七八九十]+[、.．]|\d+(?:\.\d+)*[、.．\s])')
+
+    def bullet(text):
+        return bool(text) and (text[0] in '◼➢▪●•■◆◇▶►➤□' or
+                               0xE000 <= ord(text[0]) <= 0xF8FF)
+
+    def wrapped(previous, current):
+        if (current.get('block_type') not in ('title', 'paragraph')
+                or previous.get('page_no') is None or previous.get('page_no') != current.get('page_no')
+                or not isinstance(previous.get('bbox'), (list, tuple))
+                or not isinstance(current.get('bbox'), (list, tuple))
+                or len(previous['bbox']) != 4 or len(current['bbox']) != 4
+                or not isinstance(previous.get('text'), str)
+                or not isinstance(current.get('text'), str)):
+            return False
+        first, second = previous['text'].strip(), current['text'].strip()
+        if (not first or not second or first.endswith(('。', '；', '！', '？', ';', '!', '?', ':', '：'))
+                or bullet(second) or numbered_heading.match(second)):
+            return False
+        try:
+            x0, y0, x1, y1 = map(float, previous['bbox'])
+            nx0, ny0, nx1, ny1 = map(float, current['bbox'])
+        except (ValueError, TypeError):
+            return False
+        h = y1 - y0
+        return (all(math.isfinite(v) for v in (x0, y0, x1, y1, nx0, ny0, nx1, ny1))
+                and h > 0 and nx1 > nx0 and nx0 >= x0 - 1 and nx0 <= x0 + h * 1.5
+                and -h * .25 <= ny0 - y1 <= h * .5 and .5 * h <= ny1 - ny0 <= 2 * h)
+
+    # Record indices rather than changing the contract blocks or their locators.
+    body_indices = set()
+    page, local_heading, previous_body = None, False, False
+    for index, block in enumerate(blocks):
+        if block.get('page_no') != page:
+            page, local_heading, previous_body = block.get('page_no'), False, False
+        raw_text = block.get('text')
+        text = raw_text.strip() if isinstance(raw_text, str) else ''
+        is_title = (page is not None and block.get('block_type') == 'title'
+                    and bool(block.get('heading_level')) and heading_like(text))
+        list_sentence = (is_title and local_heading and bullet(text)
+                         and not numbered_heading.match(text[1:].strip())
+                         and not text.endswith((':', '：'))
+                         and (text.endswith(('。', '；', ';')) or
+                              (index + 1 < len(blocks) and wrapped(block, blocks[index + 1]))))
+        continuation = (is_title and previous_body and index > 0
+                        and wrapped(blocks[index - 1], block))
+        if list_sentence or continuation:
+            body_indices.add(index)
+            previous_body = True
+        else:
+            if is_title:
+                local_heading = True
+            previous_body = False
+
     chunks = []
     heading_stack = []          # [(level, text)]
     buf, buf_pages, buf_blocks = [], [], []
@@ -547,15 +1062,29 @@ def build_chunks(blocks, doc_id):
         })
         buf, buf_pages, buf_blocks = [], [], []
 
+    # A table's caption is consumed **once**: it becomes part of the table chunk (so the
+    # table and its title stay one citable unit) and must not be read again as body text.
+    # Reading it twice put the same text in two chunks, so a query on the caption matched
+    # both and the index carried a duplicate.
+    consumed = set()
     for bi, b in enumerate(blocks):
+        if bi in consumed:
+            continue
         if not b["text"] or b["text"].startswith("DataMind Agent 演示知识库") or b["text"].strip().startswith("第 ") and b["text"].strip().endswith(" 页"):
             continue
         if buf_pages and b["page_no"] != buf_pages[-1]:
             flush()
         if b["block_type"] == "table":
             flush()
-            caption = next((candidate for candidate in blocks[bi + 1:bi + 3]
-                if candidate["page_no"] == b["page_no"] and candidate["text"].startswith("表 ")), None)
+            caption_index, caption = None, None
+            for candidate_index in range(bi + 1, min(bi + 3, len(blocks))):
+                candidate = blocks[candidate_index]
+                if (candidate["page_no"] == b["page_no"]
+                        and candidate["text"].startswith("表 ")):
+                    caption_index, caption = candidate_index, candidate
+                    break
+            if caption_index is not None:
+                consumed.add(caption_index)
             table_text = ((caption["text"] + "\n") if caption else "") + b["text"]
             chunks.append({
                 "chunk_id": f"chk-{md5(doc_id + 'tbl' + str(len(chunks)))}",
@@ -570,7 +1099,8 @@ def build_chunks(blocks, doc_id):
                 "table_json": b["table_cells"],
             })
             continue
-        if b["block_type"] == "title" and b.get("heading_level"):
+        if (b["block_type"] == "title" and b.get("heading_level") and bi not in body_indices
+                and heading_like(b["text"])):
             flush()
             level = b["heading_level"]
             while heading_stack and heading_stack[-1][0] >= level:
@@ -798,16 +1328,17 @@ def main():
     for job in jobs:
         path, doc_id = job["path"], "doc-" + md5(job["title"] + sha256_file(job["path"])[:8])
         digest = sha256_file(path)
+        job_parser_version = PARSER_VERSION if job['file_type'] == 'pdf' else OHR_PARSER_VERSION
 
         cur.execute("""SELECT status,parser_version FROM document_assets WHERE document_id=%s""", (doc_id,))
         row = cur.fetchone()
-        if row and row == ("indexed", PARSER_VERSION) and not args.refresh and not rebuild_vectors:
+        if row and row == ("indexed", job_parser_version) and not args.refresh and not rebuild_vectors:
             print(f"  skip (indexed): {job['title']}")
             continue
 
         register_asset(cur, doc_id=doc_id, title=job["title"], collection=job["collection"],
                        file_type=job["file_type"], origin=job["origin"], sha256=digest,
-                       object_uri=str(path))
+                       object_uri=str(path), parser_version=job_parser_version)
         # F10 第 1 步（提前）：登记为非检索状态后**立即提交**，让解析/嵌入这段
         # 长事务期间该文档也选不中；失败时不会退回旧的已提交状态。
         meta.commit()
@@ -838,7 +1369,7 @@ def main():
             q_detail["parse_contract"] = _ohr_contract_summary(
                 job["record"], path, doc_id, blocks, digest)
         extracted, field_detail = facts.extract(blocks, document_id=doc_id, source_sha256=digest,
-                                               parser_version=PARSER_VERSION)
+                                               parser_version=job_parser_version)
         q_detail["fact_extraction"] = field_detail
         chunks = build_chunks(blocks, doc_id)
 
@@ -866,7 +1397,7 @@ def main():
             cur.execute("DELETE FROM document_blocks WHERE document_id=%s", (doc_id,))
             cur.execute("DELETE FROM document_block_locators WHERE document_id=%s", (doc_id,))
             for b in blocks:
-                cur.execute(BLOCK_INSERT_SQL, _block_row(b, doc_id))
+                cur.execute(BLOCK_INSERT_SQL, _block_row(b, doc_id, parser_version=job_parser_version))
             for b in blocks:
                 if (locator_row := _locator_row(b, doc_id)) is not None:
                     cur.execute(LOCATOR_INSERT_SQL, locator_row)
@@ -889,7 +1420,8 @@ def main():
 
         chunk_count = publish_document(cur, qc, doc_id, COLLECTION, points, write_metadata,
                                        commit=meta.commit, page_count=page_count,
-                                       quality_score=q_score, quality_detail=q_detail)
+                                       quality_score=q_score, quality_detail=q_detail,
+                                       parser_version=job_parser_version)
         total_chunks += chunk_count
         print(f"  [{job['origin']:8s}] {job['title'][:44]:46s} blocks={len(blocks):3d} chunks={chunk_count:3d}")
 

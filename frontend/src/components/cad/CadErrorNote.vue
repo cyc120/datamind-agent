@@ -25,22 +25,23 @@ defineProps<{
 /* 浅底错误提示条：保持浅底（红是判据），只把圆角收敛到卡片档 12px */
 /* 去框：改左侧 2px 红细条 + 黑色正文。原来这里是「描边 + 圆角 + 浅底」的卡片，与全站其它提示块不统一；红作为语义保留在细线上。 */
 .cad-errnote {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #e11d48;
-  border-radius: 0;
-  background: none;
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  border: 1px solid rgba(190, 18, 60, 0.22);
+  border-left: 2px solid var(--color-danger);
+  border-radius: 10px;
+  background: var(--color-danger-soft);
   color: var(--color-text);
 }
 .cad-errnote-code {
   flex-shrink: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
   padding: 1px 6px;
   border-radius: 6px;
-  background: rgba(225, 29, 72, 0.12);
-  color: #9f1239;
+  background: var(--color-panel);
+  border: 1px solid rgba(190, 18, 60, 0.2);
+  color: var(--color-danger);
 }
 .cad-errnote-text {
   flex: 1;

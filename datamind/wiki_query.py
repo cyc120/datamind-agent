@@ -55,13 +55,10 @@ authorized_scope(identity, space_id)              ← 唯一的授权入口（Py
 
 ## 3. 本模块**没有**假设的东西（如实声明）
 
-* **派生关系尚未落库。** `wiki_projection.plan_wiki_derived_relations()` 对 8 个 Wiki 派生关系只产出
-  `deferred: true` 的**推导计划**（`wiki_projection.py:2123-2124`），端点是 build 步骤铸造的；
-  本模块只读 `wiki_relations` 里**已经存在**的行，不现场推导、不伪造；
-* **`wiki_evidence_refs` / `wiki_provenance_links` 目前没有任何写入者**（全仓只有
-  `wiki.py:1897` 写 `wiki_relations`）。所以 #2 的 evidence / runs 图层与 #7 的证据段在今天的库上
-  会是空的——那是"确实没有"，不是"读取失败"（两者在 #7 里用 `events_unavailable` 与
-  `WIKI_LOAD_FAILED` 区分）；
+* **关系查询读取已保存的行。** 构建器在创建版本时写入可落库的词条关系（如 `restates`）；
+  依赖尚未生成的主张端点的派生计划仍延后。查询层按授权范围读取 `wiki_relations`。
+* **出处由构建器写入。** `wiki_build` 保存证据引用与运行映射，证据层、运行层及版本出处据此读取。
+  当前版本没有可见出处时返回空集合；部分轨迹读取失败时通过 `events_unavailable` 和警告说明。
 * **运行图层是"运行 + 证据引用"二部图**，边来自 `wiki_provenance_links`。理由：`wiki_relations`
   的端点被迁移 CHECK（`021:447-456`）限制为 `wiki-` / `wassert-` / `wev-` 三种前缀，
   **运行 id 永远不可能成为关系端点**，所以运行图层的边只能来自出处映射表。
@@ -86,7 +83,7 @@ from . import wiki
 #: §6.4 的理由码与"缺失的三列"都**复用投影层**（`wiki_projection.py:148-159`）：
 #: 读侧与投影侧对"哪些字段从未落库"必须只有一个答案。
 from .wiki_projection import (
-    MISSING_EDGE_FIELDS, REASON_EDGE_COLUMNS_ABSENT, missing_edge_columns,
+    REASON_EDGE_COLUMNS_ABSENT, missing_edge_columns,
     provenance_incomplete as projection_provenance_incomplete,
 )
 
@@ -139,9 +136,6 @@ AUTHORIZATION_FILTERED = 'AUTHORIZATION_FILTERED'
 CURSOR_RESET_ON_FILTER_CHANGE = 'CURSOR_RESET_ON_FILTER_CHANGE'
 #: §8.2 纪律 1：读取失败**不得**显示成"无数据"。
 WIKI_LOAD_FAILED = 'WIKI_LOAD_FAILED'
-
-#: §5.6 的三个截断原因（顺序即优先级）。
-TRUNCATED_REASONS = ('NODE_LIMIT', 'RELATION_LIMIT', 'DEPTH_LIMIT')
 
 #: 仓库统一时区：契约 §1"时间一律带时区（ISO 8601，+08:00）"。
 ASIA_SHANGHAI = timezone(timedelta(hours=8))
@@ -1797,7 +1791,7 @@ def _graph_nodes(cur, scope, *, layer, filters):
 
 
 def space_graph(space_id, dsn, identity, *, layer='entries', q=None, entry_type=None,
-                category=None, status=None, limit=GRAPH_BATCH_DEFAULT, cursor=None):
+                category=None, status=None, limit=GRAPH_BATCH_DEFAULT, cursor=None, restore_pages=None):
     """#2 `GET /v1/wiki/spaces/{space_id}/graph`：**当前授权范围图**（契约 §5.2）。
 
     四条硬要求逐条落点：
@@ -1814,6 +1808,8 @@ def space_graph(space_id, dsn, identity, *, layer='entries', q=None, entry_type=
     layer = normalize_enum(layer or 'entries', GRAPH_LAYERS, 'layer')
     if type(limit) is not int or not 1 <= limit <= GRAPH_BATCH_MAX:
         _invalid('limit must be between 1 and %d' % GRAPH_BATCH_MAX)
+    if restore_pages is not None and (type(restore_pages) is not int or restore_pages < 1 or cursor is not None):
+        _invalid('restore_pages must be positive and cannot be combined with cursor')
     filters = normalize_filters(layer=layer, q=q, entry_type=entry_type, category=category,
                                 status=status, space_id=scope['space_id'])
     if layer != 'entries' and any(key in filters for key in ('q', 'entry_type', 'status',
@@ -1830,10 +1826,19 @@ def space_graph(space_id, dsn, identity, *, layer='entries', q=None, entry_type=
                                                                 filters=filters)
         relations, more_relations = _graph_relations(
             cur, scope, layer=layer, node_ids=[node_id(node) for node in candidates])
-        batch = graph_batch(candidates=candidates, candidate_relations=relations,
-                            fingerprint=fingerprint, loaded_nodes=loaded_nodes,
-                            loaded_relations=loaded_relations, batch_limit=limit,
-                            more_candidates=more_candidates, more_relations=more_relations)
+        nodes, edges = [], []
+        for _ in range(min(restore_pages or 1, GRAPH_NODE_LIMIT)):
+            batch = graph_batch(candidates=candidates, candidate_relations=relations,
+                                fingerprint=fingerprint, loaded_nodes=loaded_nodes,
+                                loaded_relations=loaded_relations, batch_limit=limit,
+                                more_candidates=more_candidates, more_relations=more_relations)
+            nodes.extend(batch['nodes'])
+            edges.extend(batch['relations'])
+            if not batch['next_cursor']:
+                break
+            loaded_nodes = batch['loaded']['nodes']
+            loaded_relations = batch['loaded']['relations']
+        batch.update(nodes=nodes, relations=edges)
 
     if batch['hint']:
         warnings.append(batch['hint'])

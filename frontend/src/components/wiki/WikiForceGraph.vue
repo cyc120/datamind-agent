@@ -1,17 +1,28 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useWikiRequests } from './wikiRequests'
+import { computed, nextTick, onDeactivated, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
-import AnimatedList from '../bits/AnimatedList/AnimatedList.vue'
-import { WIKI_PAGE_LIMITS, listWikiEntries, wikiSpaceGraph } from '../../api/client'
-import type { WikiEntry, WikiGraphNode, WikiGraphRelation } from '../../api/types'
+import { WIKI_PAGE_LIMITS, listWikiEntries, wikiEntryGraph, wikiSpaceGraph } from '../../api/client'
+import type { WikiGraphNode, WikiGraphRelation } from '../../api/types'
 import WikiGraphSettings from './WikiGraphSettings.vue'
+import WikiIcon from './WikiIcon.vue'
+import { iconLabel, iconPath, type WikiIconName } from './wikiIcons'
+import {
+  LINE_LEGEND,
+  legendMarkItems,
+  legendNodeItems,
+  nodeIcon,
+  nodeKindLabel,
+  nodeMarks,
+  nodeTypeLabel,
+} from './wikiStatus'
+import type { WikiStatusMark } from './wikiStatus'
 import {
   DEFAULT_APPEARANCE,
   DEFAULT_COLOR_STATE,
   DEFAULT_FILTERS,
   DEFAULT_FORCE_PARAMS,
   ENTRY_TYPE_OPTIONS,
-  FORCE_LIMITS,
   ForceLayout,
   REDUCED_MOTION_ITERATIONS,
   clampForceParams,
@@ -48,20 +59,27 @@ import type {
  *      `scope_description`（"当前授权范围图（不是全库全图）"）。
  * ========================================================================== */
 
+const group = useWikiRequests()
+
 const props = withDefaults(
   defineProps<{
     /** 空间 id。留空时先请求一次目录，用响应里的 `meta.space_id` 自举
      *  （第一版 space_id 与 user_id 一一对应，前端不需要猜、也不需要自己存）。 */
     spaceId?: string
     /** 画布高度（CSS 值）；宽度由容器决定 */
+    neighborhood?: string
+    activeRelation?: string | null
     height?: string
   }>(),
   { spaceId: '', height: '560px' },
 )
 
 const emit = defineEmits<{
-  /** 选中的词条变化（null = 取消选中） */
-  (e: 'select', entry: WikiEntry | null): void
+  (e: 'loaded', ids: string[]): void
+  (e: 'pick-node', node: WikiGraphNode): void
+  (e: 'pick-relation', relation: WikiGraphRelation): void
+  (e: 'focus-search'): void
+  (e: 'dismiss'): void
   /** 用户要求打开详情（**不**改变当前视野与选中状态） */
   (e: 'open-entry', entryId: string): void
 }>()
@@ -81,22 +99,17 @@ const forces = defineModel<ForceParams>('forces', { default: () => ({ ...DEFAULT
 const nodes = ref<WikiGraphNode[]>([])
 const relations = ref<WikiGraphRelation[]>([])
 const loaded = ref({ nodes: 0, relations: 0 })
-const limits = ref({ nodes: FORCE_LIMITS.maxNodes, relations: FORCE_LIMITS.maxRelations })
 const limitReached = ref<{ nodes: number; relations: number } | null>(null)
 const truncatedReason = ref<string | null>(null)
-const scopeDescription = ref('')
 const warnings = ref<string[]>([])
-const authorizedScope = ref({ nodes_considered: 0, nodes_visible: 0 })
-const activeLayer = ref<string>('entries')
 const hasMore = ref(false)
 const nextCursor = ref<string | null>(null)
-const asOf = ref('')
 const spaceIdResolved = ref(props.spaceId)
 
 const loading = ref(false)
 const loadingMore = ref(false)
 const error = ref('')
-const errorCode = ref('')
+const loadMoreError = ref('')
 
 /* ── 布局与视图 ───────────────────────────────────────────────────────────── */
 const layout = shallowRef<ForceLayout | null>(null)
@@ -108,20 +121,49 @@ const userAdjustedView = ref(false)
 const canvas = ref<HTMLElement | null>(null)
 const svgEl = ref<SVGSVGElement | null>(null)
 const size = ref({ w: 900, h: 560 })
-const dragging = ref<{ id: string; dx: number; dy: number } | null>(null)
-const panning = ref<{ x: number; y: number; ox: number; oy: number } | null>(null)
-const systemReducedMotion = ref(false)
-const stopReason = ref<string | null>(null)
-const iterationsUsed = ref(0)
-/** 本次布局**实际**拿到的迭代预算（低运动模式下是 120 而不是 300，文案必须照实说）。 */
-const iterationBudget = ref<number>(FORCE_LIMITS.maxIterations)
-const durationBudgetMs = ref<number>(FORCE_LIMITS.maxDurationMs)
+interface PointerStart { pointerId: number; x: number; y: number }
+const dragging = ref<(PointerStart & { id: string; dx: number; dy: number }) | null>(null)
+const panning = ref<(PointerStart & { ox: number; oy: number }) | null>(null)
+const focusedNodeId = ref<string | null>(null)
+const keyboardInGraph = ref(false)
+const nodeEls = new Map<string, SVGGElement>()
+let gestureMoved = false
+let touchGesture = false
+let edgePress: PointerStart | null = null
 
+/* ── 悬停与聚焦───────── */
+/** 悬停的节点 id；进入图谱交互时置位，离开或开始平移/拖拽时清空。 */
+const hoverNodeId = ref<string | null>(null)
+/** 悬停的连线 id；连线不可拖拽，只用于加粗与强制显示关系类型标签。 */
+const hoverLinkId = ref<string | null>(null)
+/** tooltip 的定位点（相对画布容器的 CSS 像素）。 */
+const hoverPoint = ref({ x: 0, y: 0 })
+/** 图例锁定：点某一枚状态图标后，只有带这枚标记的节点保持高亮；再点一次解除。
+ *  纯样式（不改筛选、不发请求），与「聚焦邻域」同属"把注意力收窄"的手段。 */
+const legendLock = ref<string | null>(null)
+const settingsOpen = ref(false)
+const legendOpen = ref(false)
+const toolPanel = ref<HTMLDivElement | null>(null)
+const legendPanel = ref<HTMLDivElement | null>(null)
+const settingsToggle = ref<HTMLButtonElement | null>(null)
+const legendToggle = ref<HTMLButtonElement | null>(null)
+
+const systemReducedMotion = ref(false)
 let rafId: number | null = null
 let resizeObserver: ResizeObserver | null = null
 let motionQuery: MediaQueryList | null = null
 let fetchToken = 0
 let debounceTimer: number | null = null
+let pagesLoaded = 0
+
+interface RangePositions {
+  key: string
+  pages: number
+  viewport: { x: number; y: number; k: number }
+  positions: Map<string, LayoutNode>
+  linkKey: string
+}
+let rangePositions: RangePositions | undefined
 
 const lowMotion = computed(() => appearance.value.lowMotion || systemReducedMotion.value)
 
@@ -142,6 +184,8 @@ function nodeTitle(node: WikiGraphNode | undefined | null): string {
   if (node.entry?.title) return String(node.entry.title)
   if (node.run?.question) return String(node.run.question)
   if (node.evidence_ref?.source_ref) return String(node.evidence_ref.source_ref)
+  if (node.node_kind === 'evidence_ref') return '来源证据'
+  if (node.node_kind === 'run') return '运行记录'
   if (node.entry?.entry_id) return String(node.entry.entry_id)
   return String(node.node_id ?? '(无标题)')
 }
@@ -171,31 +215,22 @@ function nodeAt(id: string): WikiGraphNode | undefined {
   return nodeIndex.value.get(id)
 }
 
+function getRelation(id: string): WikiGraphRelation | undefined {
+  return relations.value.find((relation) => String(relation.relation_id) === id)
+}
+
+function getRelations(id: string): WikiGraphRelation[] {
+  return relations.value.filter((relation) => String(relation.src) === id || String(relation.dst) === id)
+}
+
+const selectedEdge = computed(() => props.activeRelation ? getRelation(props.activeRelation) : undefined)
+const selectedEdgeEnds = computed(() => selectedEdge.value
+  ? new Set([String(selectedEdge.value.src), String(selectedEdge.value.dst)])
+  : new Set<string>())
+
 const selectedNode = computed<WikiGraphNode | null>(() =>
   selectedEntryId.value ? (nodeAt(selectedEntryId.value) ?? null) : null,
 )
-
-const selectedEntry = computed<WikiEntry | null>(() => selectedNode.value?.entry ?? null)
-
-/** 选中节点的 1 跳邻域（只由**已加载**的关系算出，不推测任何隐藏邻居）。 */
-const neighborIds = computed(() => {
-  const set = new Set<string>()
-  const focus = selectedEntryId.value
-  if (!focus) return set
-  for (const relation of relations.value) {
-    if (relation.src === focus && relation.dst) set.add(String(relation.dst))
-    if (relation.dst === focus && relation.src) set.add(String(relation.src))
-  }
-  set.delete(focus)
-  return set
-})
-
-/** 与选中节点相连的关系（用于"关系类型、方向与依据"清单）。 */
-const selectedRelations = computed(() => {
-  const focus = selectedEntryId.value
-  if (!focus) return []
-  return relations.value.filter((relation) => relation.src === focus || relation.dst === focus)
-})
 
 /* ── 颜色（契约 §9.2：初始深浅灰；启用后按类型或分类着色，且必须有图例与文字说明）── */
 
@@ -247,19 +282,7 @@ interface LegendItem {
 
 function colorForNode(node: WikiGraphNode | undefined): string {
   if (!node) return '#9ca3af'
-  if (!colors.value.enabled) {
-    // 初始：**深浅蓝阶**（用户要求：都蓝色但深深浅浅，比原来的灰阶好看）。
-    // 按"已加载连接数"分四档：连得越多越深、孤立节点最浅。
-    //
-    // 这仍然**不是语义色**（不表示好坏、不代表结论），只是让结构在视觉上分层；
-    // 状态依旧靠文字标识（契约 §9.2：状态标识是文字、不是颜色）。
-    // 最浅一档取 blue-200 而不是更浅 —— 节点只有几像素，浅到看不见就白画了。
-    const degree = positionById.value.get(nodeIdOf(node))?.degree ?? 0
-    if (degree === 0) return '#bfdbfe'
-    if (degree <= 2) return '#93c5fd'
-    if (degree <= 5) return '#60a5fa'
-    return '#3b82f6'
-  }
+  if (!colors.value.enabled) return '#e7e8ee'
   if (colors.value.by === 'type' && isEntryNode(node)) {
     return TYPE_COLORS[String(node.entry?.entry_type)] ?? '#9ca3af'
   }
@@ -313,6 +336,16 @@ const legend = computed<LegendItem[]>(() => {
     }))
 })
 
+/** 图例的状态条目：**只列当前已加载集合里实际出现的**标记（含计数）。
+ *  这样"图上出现了但图例里查不到"这件事在结构上不可能发生（规范 §4）。 */
+const legendMarks = computed(() => legendMarkItems(nodes.value))
+const legendTypes = computed(() => legendNodeItems(nodes.value))
+const legendKinds = computed(() => [...new Set(nodes.value.map((node) => node.node_kind))])
+const legendLines = computed(() => LINE_LEGEND.filter(({ key }) => {
+  if (key === 'directed') return relations.value.some((relation) => relation.direction === 'directed')
+  return relations.value.some((relation) => key === 'unsupported' ? relation.supported === false : relation.supported !== false)
+}))
+
 const legendNote = computed(() => {
   if (!colors.value.enabled) return ''
   return colors.value.by === 'type'
@@ -320,158 +353,146 @@ const legendNote = computed(() => {
     : '按分类着色：颜色只区分目录分类，不表示重要程度、置信度或权威。没有分类的词条用灰色。'
 })
 
-/* ── 状态标识：**不靠颜色**（契约 §9.2 最后两行）────────────────────────── */
-
-interface StatusMark {
-  glyph: string
-  text: string
-}
-
-/** 只读三套状态里的**文字**，不做任何合并，也不把 warned 读成 verified。 */
-function statusMarks(node: WikiGraphNode | undefined | null): StatusMark[] {
-  const entry = node?.entry
-  if (!entry) return []
-  const marks: StatusMark[] = []
-  const status = entry.status ?? ({} as WikiEntry['status'])
-  if (status.assertion === 'conflicted') marks.push({ glyph: '⚠', text: '存在未裁决冲突' })
-  else if (status.assertion === 'insufficient') marks.push({ glyph: '?', text: '证据不足' })
-  else if (status.assertion === 'unverified') marks.push({ glyph: '○', text: '未核验' })
-  else if (status.assertion === 'verified') marks.push({ glyph: '✓', text: '已核验' })
-  if (status.publication === 'draft') marks.push({ glyph: '✎', text: '草稿' })
-  else if (status.publication === 'in_review') marks.push({ glyph: '✎', text: '待复核' })
-  else if (status.publication === 'archived') marks.push({ glyph: '⌫', text: '已归档' })
-  if (status.source_validity === 'stale') marks.push({ glyph: '↻', text: '来源已换版，待重新核验' })
-  else if (status.source_validity === 'unavailable') marks.push({ glyph: '⊘', text: '来源定位不可用' })
-  return marks
-}
-
-const UNKNOWN_STATUS = '（字段缺失，不猜测）'
-
-function assertionText(node: WikiGraphNode | undefined | null): string {
-  const value = node?.entry?.status?.assertion
-  if (!value) return UNKNOWN_STATUS
-  const map: Record<string, string> = {
-    verified: '已验证',
-    unverified: '未验证',
-    insufficient: '证据不足',
-    conflicted: '有冲突',
-  }
-  return map[String(value)] ?? String(value)
-}
-
-function publicationText(node: WikiGraphNode | undefined | null): string {
-  const value = node?.entry?.status?.publication
-  if (!value) return UNKNOWN_STATUS
-  const map: Record<string, string> = {
-    draft: '草稿',
-    in_review: '待复核',
-    published: '已发布',
-    archived: '已归档',
-  }
-  return map[String(value)] ?? String(value)
-}
-
-function validityText(node: WikiGraphNode | undefined | null): string {
-  const value = node?.entry?.status?.source_validity
-  if (!value) return UNKNOWN_STATUS
-  const map: Record<string, string> = { current: '当前', stale: '已换版', unavailable: '不可用' }
-  return map[String(value)] ?? String(value)
-}
-
-function entryTypeText(node: WikiGraphNode | undefined | null): string {
-  const value = node?.entry?.entry_type
-  if (!value) return ''
-  return ENTRY_TYPE_OPTIONS.find((option) => option.value === value)?.label ?? String(value)
-}
-
-function nodeKindLabel(kind: string): string {
-  const map: Record<string, string> = { entry: '词条', evidence_ref: '来源证据', run: '运行' }
-  return map[kind] ?? `未知节点类型（${kind}）`
-}
-
-/** 节点在**已加载**集合里的连接数（渲染与文案都用它，绝不显示"全库度数"）。 */
-function loadedDegree(id: string): number {
-  return positionById.value.get(id)?.degree ?? 0
-}
-
 /* ── 渲染模型：每帧算一次，模板不再做查找 ─────────────────────────────── */
 
-/**
- * 标签的按需显示：**屏幕空间贪心避让 + 数量预算**（契约 §9.2「缩放后按可用空间减少
- * 非选中标签；选中节点与邻域标题优先显示」）。
- *
- * 做法：把每个候选标签当成一个屏幕坐标下的矩形，按优先级依次尝试放置，与已放置的
- * 矩形相交就跳过。优先级 = 选中节点 → 它的一跳邻域 → 其余按"已加载连接数"降序。
- * 预算与缩放同向：缩得越小，可用屏幕面积越小，标签越少。
- *
- * 两个刻意的例外：
- *   · **选中节点与邻域不做避让判定**（它们的矩形仍然登记，所以别人不会压上来）：
- *     契约要求它们"优先显示"，被自己的邻域挤掉就违背了这条。
- *   · 完全落在画布外的标签直接不画（画布 overflow:hidden，画了也看不见）。
- */
-const LABEL_CHAR_WIDTH = 11.5
-const LABEL_HEIGHT = 16
+/** 按实测文字宽度在屏幕坐标中避让。选中、键盘焦点和悬停标签先放置，再处理邻居与普通节点。 */
+const LABEL_FONT_SIZE = 12
+const LABEL_HEIGHT = 17
+const labelTextCache = new Map<string, { text: string; width: number }>()
+let labelMeasure: CanvasRenderingContext2D | null = null
+const fontGeneration = ref(0)
+function updateLabelFont() {
+  if (canvas.value) labelFontFamily = getComputedStyle(canvas.value).fontFamily
+  labelTextCache.clear()
+  fontGeneration.value++
+}
+let labelFontFamily = 'system-ui, sans-serif'
 
-function computeLabelIds(): Set<string> {
-  const ids = new Set<string>()
-  const priority: string[] = []
-  if (selectedEntryId.value) {
-    priority.push(selectedEntryId.value)
-    for (const id of neighborIds.value) {
-      if (priority.length >= 41) break
-      priority.push(id)
+function screenRadius(node: LayoutNode): number {
+  const radius = 8 + node.radius * 1.5
+  return radius * appearance.value.dotScale
+}
+
+function measureLabel(text: string, maxWidth: number, emphasized: boolean) {
+  const weight = emphasized ? 600 : 500
+  const key = `${fontGeneration.value}:${labelFontFamily}:${LABEL_FONT_SIZE}:${weight}:${maxWidth}:${text}`
+  const cached = labelTextCache.get(key)
+  if (cached) {
+    labelTextCache.delete(key)
+    labelTextCache.set(key, cached)
+    return cached
+  }
+  const context = labelMeasure ??= document.createElement('canvas').getContext('2d')
+  if (context) context.font = `${weight} ${LABEL_FONT_SIZE}px ${labelFontFamily}`
+  const widthOf = (value: string) => context?.measureText(value).width ?? value.length * LABEL_FONT_SIZE
+  let fitted = text
+  if (widthOf(text) > maxWidth) {
+    const chars = [...text]
+    let low = 0
+    let high = chars.length
+    while (low < high) {
+      const count = Math.ceil((low + high) / 2)
+      if (widthOf(chars.slice(0, count).join('') + '…') <= maxWidth) low = count
+      else high = count - 1
+    }
+    fitted = chars.slice(0, low).join('') + '…'
+  }
+  const measurement = { text: fitted, width: widthOf(fitted) }
+  if (labelTextCache.size >= 1024) labelTextCache.delete(labelTextCache.keys().next().value!)
+  labelTextCache.set(key, measurement)
+  return measurement
+}
+
+interface LabelPlacement { text: string; x: number; y: number; emphasized: boolean; callout: boolean }
+interface LabelRect { left: number; right: number; top: number; bottom: number }
+interface ScreenCircle { id: string; x: number; y: number; radius: number }
+
+function intersectsCircle(rect: LabelRect, circle: ScreenCircle): boolean {
+  const closestX = Math.max(rect.left, Math.min(rect.right, circle.x))
+  const closestY = Math.max(rect.top, Math.min(rect.bottom, circle.y))
+  return (closestX - circle.x) ** 2 + (closestY - circle.y) ** 2 < circle.radius ** 2
+}
+
+function computeLabels(): Map<string, LabelPlacement> {
+  const placed = new Map<string, LabelPlacement>()
+  const boxes: LabelRect[] = []
+  const selected = selectedEntryId.value
+  const focused = keyboardInGraph.value ? focusedNodeId.value : null
+  const edgeEnds = selectedEdgeEnds.value
+  const primary = new Set([selected, focused, hoverNodeId.value, ...edgeEnds].filter((id): id is string => !!id))
+  const { k, x: panX, y: panY } = view.value
+  const { w, h } = size.value
+  boxes.push(
+    { left: w - 124, right: w, top: 0, bottom: 52 },
+    { left: w - 162, right: w, top: h - 58, bottom: h },
+  )
+  if (hasMore.value || limitReached.value || truncatedReason.value || warnings.value.includes('AUTHORIZATION_FILTERED')) {
+    boxes.push({ left: 0, right: Math.min(w - 164, 212), top: h - 48, bottom: h })
+  }
+  const budget = Math.max(6, Math.min(60, Math.round(60 * k)))
+  const priority = new Set<string>([...primary, ...activeNeighborIds.value])
+  const showUnrelated = !selectedNode.value && !selectedEdge.value
+  const orderedIds = new Set([
+    ...priority,
+    ...(showUnrelated ? [...frame.value].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id)).map((node) => node.id) : []),
+  ])
+  const circles = frame.value.map((node) => ({
+    id: node.id,
+    x: node.x * k + panX,
+    y: node.y * k + panY,
+    radius: screenRadius(node) + 2,
+  }))
+
+  for (const id of orderedIds) {
+    const emphasized = primary.has(id)
+    if (!appearance.value.showLabels && !emphasized) break
+    if (!priority.has(id) && placed.size >= budget) break
+    const node = positionById.value.get(id)
+    if (!node) continue
+    const radius = screenRadius(node)
+    const x = node.x * k + panX
+    const y = node.y * k + panY
+    if (x < -radius || x > w + radius || y < -radius || y > h + radius) continue
+    const title = nodeTitle(nodeAt(id))
+    for (const width of emphasized ? [360, 156] : [164]) {
+      const measurement = measureLabel(title, Math.min(w - 12, width), emphasized)
+      const half = measurement.width / 2 + 3
+      const center = Math.max(half, Math.min(w - half, x))
+      const candidates = [{ x: center, top: y + radius + 5 }]
+      if (emphasized) {
+        candidates.push(
+          { x: center, top: y - radius - LABEL_HEIGHT - 7 },
+          { x: x + radius + half + 6, top: y - LABEL_HEIGHT / 2 },
+          { x: x - radius - half - 6, top: y - LABEL_HEIGHT / 2 },
+        )
+      }
+      const place = (candidate: { x: number; top: number }, callout = false): boolean => {
+        const rect = { left: candidate.x - half, right: candidate.x + half, top: candidate.top, bottom: candidate.top + LABEL_HEIGHT }
+        if (rect.left < 0 || rect.right > w || rect.top < 0 || rect.bottom > h) return false
+        if (boxes.some((box) => rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top)) return false
+        if (circles.some((circle) => (callout || circle.id !== id) && intersectsCircle(rect, circle))) return false
+        boxes.push(rect)
+        placed.set(id, {
+          text: measurement.text,
+          x: (candidate.x - panX) / k,
+          y: (candidate.top + LABEL_FONT_SIZE - panY) / k,
+          emphasized,
+          callout,
+        })
+        return true
+      }
+      if (candidates.some((candidate) => place(candidate))) break
+      if (id === selected || edgeEnds.has(id)) {
+        for (let offset = radius + LABEL_HEIGHT; offset < h; offset += LABEL_HEIGHT) {
+          const left = Math.max(half, center - half)
+          const right = Math.min(w - half, center + half)
+          if ([center, left, right].some((x) => place({ x, top: y + offset }, true) || place({ x, top: y - offset - LABEL_HEIGHT }, true))) break
+        }
+      }
+      if (placed.has(id)) break
     }
   }
-  if (!appearance.value.showLabels) {
-    // 关掉"显示标题"时仍然保留**选中节点**的标题：否则选中了却看不出选的是谁。
-    return selectedEntryId.value ? new Set([selectedEntryId.value]) : new Set<string>()
-  }
-
-  const k = Math.max(MIN_SCALE, view.value.k)
-  const inverse = 1 / k
-  const placed: Array<{ x0: number; x1: number; y0: number; y1: number }> = []
-  const positionByIdLocal = positionById.value
-  const collides = (rect: { x0: number; x1: number; y0: number; y1: number }): boolean =>
-    placed.some(
-      (other) =>
-        !(rect.x1 < other.x0 || rect.x0 > other.x1 || rect.y1 < other.y0 || rect.y0 > other.y1),
-    )
-  const rectFor = (id: string) => {
-    const node = positionByIdLocal.get(id)
-    const data = nodeAt(id)
-    if (!node) return null
-    const screenX = node.x * k + view.value.x
-    const screenY = node.y * k + view.value.y
-    const text = nodeTitle(data)
-    const width = Math.min(240, Math.max(26, text.length * LABEL_CHAR_WIDTH))
-    const top = screenY + node.radius + 4
-    return { x0: screenX - width / 2, x1: screenX + width / 2, y0: top, y1: top + LABEL_HEIGHT }
-  }
-
-  // 1) 选中节点与邻域：无条件放置，但登记矩形
-  for (const id of priority) {
-    const rect = rectFor(id)
-    if (!rect) continue
-    placed.push(rect)
-    ids.add(id)
-  }
-
-  // 2) 其余节点：先过预算，再过避让
-  const budget = Math.max(6, Math.min(60, Math.round(60 * k)))
-  const rest = frame.value
-    .filter((node) => !ids.has(node.id))
-    .sort((a, b) => b.degree - a.degree || (a.id < b.id ? -1 : 1))
-  for (const node of rest) {
-    if (ids.size >= Math.max(budget, priority.length)) break
-    const rect = rectFor(node.id)
-    if (!rect) continue
-    // 完全在画布外（含被右上角面板压住的区域不做判断：面板是浮层，用户可折叠）就不画
-    if (rect.y1 < 0 || rect.y0 > size.value.h || rect.x1 < 0 || rect.x0 > size.value.w) continue
-    if (collides(rect)) continue
-    placed.push(rect)
-    ids.add(node.id)
-  }
-  return ids
+  return placed
 }
 
 interface RenderNode {
@@ -479,52 +500,92 @@ interface RenderNode {
   x: number
   y: number
   radius: number
-  labelOffset: number
-  degree: number
-  title: string
+  label?: LabelPlacement
+  icon: WikiIconName
+  kind: string
   fill: string
   stroke: string
-  marks: StatusMark[]
-  markText: string
-  showLabel: boolean
+  /** 图上只显示最高优先级的异常标记。 */
+  marks: WikiStatusMark[]
+  /** 标记的**屏幕恒定**尺寸与偏移（缩放时不糊、也不随图缩放） */
+  markScale: number
+  focused: boolean
   selected: boolean
+  hovered: boolean
   neighbor: boolean
   dim: boolean
   aria: string
 }
 
+/** 选中操作优先于悬停预览。 */
+const activeFocusId = computed(() => selectedEdge.value ? null : selectedEntryId.value ?? hoverNodeId.value)
+
+/** 焦点的一跳邻居（悬停与选中共用同一套算法，避免两种高亮口径不一致）。 */
+const activeNeighborIds = computed(() => {
+  const set = new Set<string>()
+  const focus = activeFocusId.value
+  if (!focus) return set
+  for (const relation of relations.value) {
+    if (relation.src === focus && relation.dst) set.add(String(relation.dst))
+    if (relation.dst === focus && relation.src) set.add(String(relation.src))
+  }
+  set.delete(focus)
+  return set
+})
+
+const legendLockedIds = computed(() => {
+  if (!legendLock.value) return null
+  const set = new Set<string>()
+  for (const node of nodes.value) {
+    if (nodeMarks(node).some((mark) => mark.icon === legendLock.value)) set.add(nodeIdOf(node))
+  }
+  return set
+})
+
+function toggleLegendLock(icon: string): void {
+  legendLock.value = legendLock.value === icon ? null : icon
+}
+
 const renderNodes = computed<RenderNode[]>(() => {
-  const labelIds = computeLabelIds()
-  const focus = selectedEntryId.value
-  const neighbors = neighborIds.value
+  const labels = computeLabels()
+  const focus = activeFocusId.value
+  const neighbors = activeNeighborIds.value
+  const hoveredId = hoverNodeId.value
+  const locked = legendLockedIds.value
   // 圆点半径在**屏幕空间**恒定：`r = node.radius / k`。理由是这个半径承载的是
   // "已加载连接数"这一个语义（契约 §9.2），它不该随着用户缩放而变成另一种读数；
   // 而且屏幕恒定才能保证缩到很小的时候孤立节点仍然看得见、点得中。
   const inverseScale = 1 / Math.max(MIN_SCALE, view.value.k)
   return frame.value.map((node) => {
     const data = nodeAt(node.id)
-    const marks = statusMarks(data)
+    const marks = nodeMarks(data)
     const title = nodeTitle(data)
-    const radius = node.radius * inverseScale
+    const radius = screenRadius(node) * inverseScale
+    const selected = node.id === selectedEntryId.value || selectedEdgeEnds.value.has(node.id)
+    const focused = keyboardInGraph.value && node.id === focusedNodeId.value
     return {
       id: node.id,
       x: node.x,
       y: node.y,
       radius,
-      labelOffset: radius + 11 * inverseScale,
-      degree: node.degree,
-      title,
+      label: labels.get(node.id),
+      icon: nodeIcon(data),
+      kind: data?.node_kind ?? '',
       fill: colorForNode(data),
       stroke: strokeForNode(),
       marks,
-      markText: marks.map((mark) => mark.glyph).join(''),
-      showLabel: labelIds.has(node.id),
-      selected: node.id === focus,
+      markScale: inverseScale,
+      selected,
+      focused,
+      hovered: node.id === hoveredId,
       neighbor: neighbors.has(node.id),
-      dim: !!focus && node.id !== focus && !neighbors.has(node.id),
-      aria: `${title}：已加载连接数 ${node.degree}${
-        marks.length ? `；状态标识 ${marks.map((mark) => mark.text).join('、')}` : ''
-      }`,
+      // 图例筛选和一跳焦点共同决定哪些节点淡化。
+      dim:
+        (!!locked && !locked.has(node.id)) ||
+        (!selected && !focused && node.id !== hoveredId &&
+          (selectedEdgeEnds.value.size > 0 || (!!focus && !neighbors.has(node.id)))),
+
+      aria: `${title}，${nodeTypeLabel(data)}，已加载连接 ${node.degree} 条${marks.length ? `，${marks[0].text}` : ''}`,
     }
   })
 })
@@ -567,40 +628,50 @@ interface RenderLink {
   x2: number
   y2: number
   unsupported: boolean
+  /** 与当前焦点（悬停优先）相连，或被鼠标悬停：加粗 + 强制显示类型标签 */
   emphasized: boolean
   dim: boolean
   arrow: boolean
-  /** 连线中点要显示的关系类型中文名；空串表示这条边不标。 */
+  hovered: boolean
+  /** 连线中点的关系类型中文名；空串表示这条边不标。 */
   label: string
+  /** 悬停这条边时给 <title> 用的完整说明（类型 / 方向 / 支持与否） */
+  aria: string
 }
-
-/** 边足够少时把关系类型全标出来；边多时只标与选中项相连的（见 renderLinks）。 */
-const showAllLinkLabels = computed(() => relations.value.length <= 20)
 
 const renderLinks = computed<RenderLink[]>(() => {
   const positions = positionById.value
-  const focus = selectedEntryId.value
+  const focus = activeFocusId.value
+  const active = props.activeRelation
+  const hoveredLink = hoverLinkId.value
   const out: RenderLink[] = []
   for (const relation of relations.value) {
     const src = positions.get(String(relation.src))
     const dst = positions.get(String(relation.dst))
-    // 两端都必须在**已加载**节点集合里（服务端也不会给半条边，这里是第二道闸）。
     if (!src || !dst) continue
-    const incident = !!focus && (relation.src === focus || relation.dst === focus)
+    const id = String(relation.relation_id)
+    const incident = !!focus && (String(relation.src) === focus || String(relation.dst) === focus)
+    const selected = active === id
+    const isHovered = hoveredLink === id
+    const label = relation.supported === false ? relationLabel(relation) : relation.label || relationTypeLabel(relation)
+    const dx = dst.x - src.x
+    const dy = dst.y - src.y
+    const distance = Math.hypot(dx, dy)
+    const gap = Math.min(distance * 0.28, (screenRadius(dst) + 1) / view.value.k)
+    const trimmed = distance > 0 ? gap / distance : 0
     out.push({
-      id: String(relation.relation_id),
+      id,
       x1: src.x,
       y1: src.y,
-      x2: dst.x,
-      y2: dst.y,
+      x2: dst.x - dx * trimmed,
+      y2: dst.y - dy * trimmed,
       unsupported: relation.supported === false,
-      emphasized: incident,
-      dim: !!focus && !incident,
-      // 方向只在**选中节点**的连线上画箭头：300 条边全带箭头会变成噪声。
-      arrow: incident && relation.direction !== 'undirected',
-      // 同理，关系类型的文字标签也不是每条都标：边少（<=20）时全标；
-      // 边多时只标与选中节点相连的那几条，否则整张图会被标签糊住。
-      label: showAllLinkLabels.value || incident ? relationTypeLabel(relation) : '',
+      emphasized: incident || isHovered || selected,
+      dim: !selected && !isHovered && (!!active || (!!focus && !incident)),
+      arrow: relation.direction === 'directed',
+      hovered: isHovered || selected,
+      label: selected ? label : '',
+      aria: `${label} · ${relation.direction === 'directed' ? '有向' : relation.direction === 'undirected' ? '无向' : '方向未标注'}`,
     })
   }
   return out
@@ -609,6 +680,8 @@ const renderLinks = computed<RenderLink[]>(() => {
 /* ── 拉数（永远只取「当前授权范围图」这一份口径）──────────────────────────── */
 
 function resetGraphState(): void {
+  stopSimulation()
+  pagesLoaded = 0
   nodes.value = []
   relations.value = []
   loaded.value = { nodes: 0, relations: 0 }
@@ -617,120 +690,119 @@ function resetGraphState(): void {
   hasMore.value = false
   nextCursor.value = null
   warnings.value = []
+  loadMoreError.value = ''
+
+  focusedNodeId.value = null
+  clearHover()
+  userAdjustedView.value = false
   layout.value = null
   frame.value = []
-  stopSimulation()
+
 }
 
-/**
- * 取一批图数据。
- * `cursor=null` 表示**新集合的第一批**：图层或筛选变化时服务端会忽略旧游标并重置，
- * 客户端**必须**同时清空已加载集合，否则"继续加载绕过上限"会在客户端侧发生（契约 §4 语义 4）。
- */
-async function fetchGraph(cursor: string | null): Promise<void> {
+function requestGraphPage(cursor: string | null, restore_pages?: number) {
+  const { layer, q, type, category, status } = filters.value
+  if (props.neighborhood) return wikiEntryGraph(props.neighborhood, { layer, depth: 1, limit: 100 }, group)
+  return wikiSpaceGraph(spaceIdResolved.value, { layer, q, type, category, status, limit: WIKI_PAGE_LIMITS.graph.default, cursor, restore_pages }, group)
+}
+
+function mergeGraphPage(response: Awaited<ReturnType<typeof requestGraphPage>>): void {
+  const data = response.data
+
+  loaded.value = {
+    nodes: Number(data.loaded?.nodes ?? 0),
+    relations: Number(data.loaded?.relations ?? 0),
+  }
+  limitReached.value = data.limit_reached ?? null
+  truncatedReason.value = data.truncated_reason ?? null
+  hasMore.value = !!response.paging?.has_more
+  nextCursor.value = response.paging?.next_cursor ?? null
+  warnings.value = Array.isArray(response.warnings) ? [...response.warnings] : []
+
+  spaceIdResolved.value = String(response.meta?.space_id ?? spaceIdResolved.value)
+
+  const reset = warnings.value.includes('CURSOR_RESET_ON_FILTER_CHANGE')
+  const nodeMap = new Map(reset ? [] : nodes.value.map((node) => [nodeIdOf(node), node]))
+  for (const node of data.nodes ?? []) nodeMap.set(nodeIdOf(node), node)
+  nodes.value = [...nodeMap.values()]
+  const relationMap = new Map(reset ? [] : relations.value.map((relation) => [String(relation.relation_id), relation]))
+  for (const relation of data.relations ?? []) relationMap.set(String(relation.relation_id), relation)
+  relations.value = [...relationMap.values()]
+  pagesLoaded = reset ? 1 : pagesLoaded + 1
+}
+
+async function fetchGraph(cursor: string | null, restore?: RangePositions): Promise<void> {
   if (!spaceIdResolved.value) return
   const token = ++fetchToken
-  if (cursor == null) {
-    loading.value = true
-    error.value = ''
-    errorCode.value = ''
-  } else {
-    loadingMore.value = true
-  }
+  loadingMore.value = cursor != null
+  loadMoreError.value = ''
   try {
-    const response = await wikiSpaceGraph(spaceIdResolved.value, {
-      layer: filters.value.layer,
-      q: filters.value.q,
-      type: filters.value.type,
-      category: filters.value.category,
-      status: filters.value.status,
-      limit: WIKI_PAGE_LIMITS.graph.default,
-      cursor,
-    })
+    const response = await requestGraphPage(cursor, restore?.pages)
     if (token !== fetchToken) return
-    const data = response.data
-    activeLayer.value = String(data.layer ?? filters.value.layer)
-    scopeDescription.value = String(data.scope_description ?? '')
-    loaded.value = {
-      nodes: Number(data.loaded?.nodes ?? 0),
-      relations: Number(data.loaded?.relations ?? 0),
-    }
-    limits.value = {
-      nodes: Number(data.limits?.nodes ?? FORCE_LIMITS.maxNodes),
-      relations: Number(data.limits?.relations ?? FORCE_LIMITS.maxRelations),
-    }
-    limitReached.value = data.limit_reached ?? null
-    truncatedReason.value = data.truncated_reason ?? null
-    hasMore.value = !!response.paging?.has_more
-    nextCursor.value = response.paging?.next_cursor ?? null
-    warnings.value = Array.isArray(response.warnings) ? [...response.warnings] : []
-    authorizedScope.value = {
-      nodes_considered: Number(response.meta?.authorized_scope?.nodes_considered ?? 0),
-      nodes_visible: Number(response.meta?.authorized_scope?.nodes_visible ?? 0),
-    }
-    asOf.value = String(response.meta?.as_of ?? '')
-    spaceIdResolved.value = String(response.meta?.space_id ?? spaceIdResolved.value)
-
-    // 增量合并：服务端只回**增量节点**与本批**新完成**的关系，所以按 id 去重合并。
-    const nodeMap = new Map(nodes.value.map((node) => [nodeIdOf(node), node]))
-    for (const node of data.nodes ?? []) nodeMap.set(nodeIdOf(node), node)
-    nodes.value = [...nodeMap.values()]
-    const relationMap = new Map(relations.value.map((rel) => [String(rel.relation_id), rel]))
-    for (const relation of data.relations ?? []) relationMap.set(String(relation.relation_id), relation)
-    relations.value = [...relationMap.values()]
-
-    // 选中项若已不在新的授权集合里，**明确**取消选中并让文案说明，而不是留一个悬空 id。
-    if (selectedEntryId.value && !nodeMap.has(selectedEntryId.value)) {
-      selectedEntryId.value = null
-      emit('select', null)
-    }
-    syncLayout()
-  } catch (err: any) {
+    mergeGraphPage(response)
+    if (restore) pagesLoaded = Math.max(1, Math.ceil(nodes.value.length / WIKI_PAGE_LIMITS.graph.default))
+  } catch (err) {
     if (token !== fetchToken) return
-    errorCode.value = String(err?.errorCode ?? 'WIKI_LOAD_FAILED')
-    error.value = String(err?.message ?? err)
-    if (cursor == null) resetGraphState()
+    const message = err instanceof Error ? err.message : String(err)
+    if (cursor != null) loadMoreError.value = message
+    else error.value = message
   } finally {
     if (token === fetchToken) {
       loading.value = false
       loadingMore.value = false
     }
   }
+  if (token !== fetchToken || error.value) return
+  if (loadMoreError.value && cursor != null) return
+  syncLayout(restore)
+  emit('loaded', [...nodeIndex.value.keys()])
 }
 
 /** 自举 space_id：第一版 space_id 与 user_id 一一对应，目录接口的 meta 会告诉我们。 */
-async function bootstrapSpaceId(): Promise<boolean> {
-  if (spaceIdResolved.value) return true
+let spaceRequest: Promise<string> | undefined
+
+let retryRestore: RangePositions | undefined
+
+async function reload(restore?: RangePositions): Promise<void> {
+  retryRestore = restore
+  const token = ++fetchToken
+  loading.value = true
+  loadingMore.value = false
+  error.value = ''
+  resetGraphState()
   try {
-    const response = await listWikiEntries({ limit: 1 })
-    spaceIdResolved.value = String(response.meta?.space_id ?? '')
-    return !!spaceIdResolved.value
+    if (!spaceIdResolved.value) {
+      spaceRequest ??= listWikiEntries({ limit: 1 }, group)
+        .then((response) => String(response.meta?.space_id ?? ''))
+        .finally(() => { spaceRequest = undefined })
+      const id = await spaceRequest
+      if (token !== fetchToken) return
+      if (!id) throw new Error('无法读取 Wiki 空间')
+      spaceIdResolved.value = id
+    }
+    await fetchGraph(null, restore)
   } catch (err: any) {
-    errorCode.value = String(err?.errorCode ?? 'WIKI_LOAD_FAILED')
+    if (token !== fetchToken) return
+    loading.value = false
     error.value = String(err?.message ?? err)
-    return false
   }
 }
 
-async function reload(): Promise<void> {
-  resetGraphState()
-  if (!(await bootstrapSpaceId())) return
-  await fetchGraph(null)
-}
-
 async function loadMore(): Promise<void> {
-  if (!hasMore.value || !nextCursor.value || limitReached.value || loadingMore.value) return
+  if (!hasMore.value || !nextCursor.value || limitReached.value || loading.value || loadingMore.value) return
   await fetchGraph(nextCursor.value)
 }
 
 /* ── 布局驱动（唯一允许重排的三个入口都在这里）────────────────────────── */
 
-function syncLayout(): void {
-  const ids = nodes.value.map((node) => nodeIdOf(node))
-  const current = layout.value
-  if (current && current.nodes.length) {
-    // 集合变化：保留仍在集合里的节点坐标（否则每次翻页用户都会丢失方位感）。
-    current.sync(ids, links.value)
+function layoutLinkKey(): string {
+  return JSON.stringify(links.value.map(({ id, source, target }) => [id, source, target]).sort((a, b) => a[0].localeCompare(b[0])))
+}
+
+function syncLayout(restore?: RangePositions): void {
+  const ids = nodes.value.map(nodeIdOf)
+  if (layout.value && layout.value.nodes.length) {
+    layout.value.sync(ids, links.value)
   } else {
     layout.value = new ForceLayout(
       ids,
@@ -739,13 +811,24 @@ function syncLayout(): void {
       lowMotion.value ? { maxIterations: REDUCED_MOTION_ITERATIONS } : {},
     )
   }
-  if (layout.value) {
-    iterationBudget.value = layout.value.budget.maxIterations
-    durationBudgetMs.value = layout.value.budget.maxDurationMs
+  const current = layout.value
+  const sameTopology = restore && ids.length === restore.positions.size &&
+    ids.every((id) => restore.positions.has(id)) && layoutLinkKey() === restore.linkKey
+  if (restore) {
+    for (const node of current.nodes) {
+      const saved = restore.positions.get(node.id)
+      if (!saved) continue
+      current.moveNode(node.id, saved.x, saved.y)
+      current.setFixed(node.id, saved.fixed)
+    }
+    view.value = { ...restore.viewport }
+    userAdjustedView.value = true
+    if (sameTopology) current.stop()
   }
-  frame.value = layout.value ? layout.value.nodes.map((node) => ({ ...node })) : []
+
+  frame.value = current.nodes.map((node) => ({ ...node }))
   maybeAutoFit()
-  startSimulation()
+  if (!sameTopology) startSimulation()
 }
 
 function startSimulation(): void {
@@ -753,7 +836,7 @@ function startSimulation(): void {
   if (!current) return
   if (appearance.value.paused) {
     current.stop()
-    stopReason.value = current.stopReason
+
     return
   }
   if (lowMotion.value) {
@@ -761,8 +844,7 @@ function startSimulation(): void {
     stopLoop()
     current.runToEnd()
     frame.value = current.nodes.map((node) => ({ ...node }))
-    iterationsUsed.value = current.iterations
-    stopReason.value = current.stopReason
+
     maybeAutoFit()
     return
   }
@@ -776,16 +858,17 @@ function startLoop(): void {
     const current = layout.value
     if (!current) return
     if (current.stopped) {
-      stopReason.value = current.stopReason
+
       return
     }
     // 每帧最多 4 次迭代：100 节点 / 300 关系上一次迭代约 0.05ms，所以一帧约 0.2ms，
     // 选择、拖拽、详情交互都不会被挡住（契约 §9.3 第 5 条）。
     const done = current.tick(4)
-    iterationsUsed.value = current.iterations
+
     frame.value = current.nodes.map((node) => ({ ...node }))
+    maybeAutoFit()
     if (done === 0 || current.stopped) {
-      stopReason.value = current.stopReason
+
       maybeAutoFit()
       return
     }
@@ -807,7 +890,7 @@ function stopSimulation(): void {
   const current = layout.value
   if (current && !current.stopped) {
     current.stop()
-    stopReason.value = current.stopReason
+
   }
 }
 
@@ -826,7 +909,7 @@ function clampScale(value: number): number {
  * 内边距是**不对称**的：右上角常驻设置面板，如果按整块画布居中，图会有一部分被面板压住。
  * 所以把可用矩形扣掉面板宽度再居中。窄画布下按比例收窄，避免可用宽度变成 0。
  */
-const VIEW_PADDING = { left: 56, top: 56, bottom: 56, right: 300 }
+const VIEW_PADDING = { left: 56, top: 56, bottom: 56, right: 45 }
 
 function availableRect(): { x: number; y: number; w: number; h: number } {
   const right = Math.min(VIEW_PADDING.right, Math.round(size.value.w * 0.34))
@@ -891,6 +974,8 @@ function resetAndRelayout(): void {
 function onWheel(event: WheelEvent): void {
   // 缩放**不**重排：只改 view 的 k 与偏移。
   event.preventDefault()
+  hoverNodeId.value = null
+  hoverLinkId.value = null
   const element = svgEl.value
   if (!element) return
   const rect = element.getBoundingClientRect()
@@ -913,56 +998,388 @@ function toLayoutPoint(clientX: number, clientY: number): { x: number; y: number
   return { x: (px - view.value.x) / view.value.k, y: (py - view.value.y) / view.value.k }
 }
 
-function onBackgroundPointerDown(event: PointerEvent): void {
-  if (dragging.value) return
-  panning.value = { x: event.clientX, y: event.clientY, ox: view.value.x, oy: view.value.y }
+function beginPointer(event: PointerEvent): boolean {
+  if (event.button !== 0) return false
+  if (!pinchPointers.size) {
+    gestureMoved = false
+    touchGesture = event.pointerType === 'touch'
+  }
+  hoverNodeId.value = null
+  hoverLinkId.value = null
+  trackPointerDown(event)
   const target = event.currentTarget as Element | null
   target?.setPointerCapture?.(event.pointerId)
+  return pinchPointers.size === 1
+}
+
+function onBackgroundPointerDown(event: PointerEvent): void {
+  if (!beginPointer(event)) return
+  panning.value = {
+    pointerId: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    ox: view.value.x,
+    oy: view.value.y,
+  }
+}
+
+function onLinkPointerDown(event: PointerEvent): void {
+  if (!beginPointer(event)) return
+  edgePress = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
 }
 
 function onPointerMove(event: PointerEvent): void {
+  trackPointerMove(event)
+  if (pinchState) return
   const drag = dragging.value
+  const pan = panning.value
+  const gesture = drag ?? pan ?? edgePress
+  if (!gesture || gesture.pointerId !== event.pointerId) return
+  const dx = event.clientX - gesture.x
+  const dy = event.clientY - gesture.y
+  if (!gestureMoved && Math.hypot(dx, dy) < 5) return
+  gestureMoved = true
+  userAdjustedView.value = true
   if (drag) {
-    // 拖拽**只**改显示位置：不重排、不改关系、不重新取数（契约 §8.3）。
     const point = toLayoutPoint(event.clientX, event.clientY)
     layout.value?.moveNode(drag.id, point.x - drag.dx, point.y - drag.dy)
     frame.value = layout.value ? layout.value.nodes.map((node) => ({ ...node })) : []
-    return
-  }
-  const pan = panning.value
-  if (pan) {
-    view.value = {
-      ...view.value,
-      x: pan.ox + (event.clientX - pan.x),
-      y: pan.oy + (event.clientY - pan.y),
-    }
-    userAdjustedView.value = true
+  } else if (pan) {
+    view.value = { ...view.value, x: pan.ox + dx, y: pan.oy + dy }
   }
 }
 
-function onPointerUp(): void {
-  if (dragging.value) layout.value?.setFixed(dragging.value.id, true)
-  dragging.value = null
-  panning.value = null
+function onPointerUp(event: PointerEvent): void {
+  trackPointerUp(event)
+  const drag = dragging.value
+  if (drag?.pointerId === event.pointerId) {
+    if (gestureMoved) layout.value?.setFixed(drag.id, true)
+    dragging.value = null
+  }
+  if (panning.value?.pointerId === event.pointerId) panning.value = null
+  if (edgePress?.pointerId === event.pointerId) edgePress = null
 }
 
 function onNodePointerDown(id: string, event: PointerEvent): void {
   event.stopPropagation()
-  if (event.button !== 0) return
+  if (!beginPointer(event)) return
   const point = toLayoutPoint(event.clientX, event.clientY)
   const position = layout.value?.nodeById(id)
   dragging.value = {
     id,
+    pointerId: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
     dx: position ? point.x - position.x : 0,
     dy: position ? point.y - position.y : 0,
   }
-  const target = event.currentTarget as Element | null
-  target?.setPointerCapture?.(event.pointerId)
 }
 
-function selectById(id: string | null): void {
-  selectedEntryId.value = id
-  emit('select', id ? (nodeAt(id)?.entry ?? null) : null)
+/* ── 悬停 / 边点击 / 双击 / 键盘遍历 / 双指缩放 ──────────────────────────────
+   悬停与键盘遍历在当前已加载的图数据上计算。 */
+
+/** tooltip 跟随鼠标；坐标相对画布容器。 */
+function updateHoverPoint(event: PointerEvent | MouseEvent): void {
+  const rect = svgEl.value?.getBoundingClientRect()
+  if (!rect) return
+  hoverPoint.value = { x: event.clientX - rect.left, y: event.clientY - rect.top }
+}
+
+function onNodePointerEnter(id: string, event: PointerEvent): void {
+  // 拖拽或平移过程中不切换悬停：否则划一圈会把焦点抖得到处都是，
+  // 而且拖拽时节点在动，tooltip 追着一个移动目标没有意义。
+  if (event.pointerType === 'touch' || pinchPointers.size > 0) return
+  hoverNodeId.value = id
+  updateHoverPoint(event)
+}
+
+function onNodePointerLeave(id: string): void {
+  if (hoverNodeId.value === id) hoverNodeId.value = null
+}
+
+function onLinkPointerEnter(id: string): void {
+  if (pinchPointers.size > 0) return
+  hoverLinkId.value = id
+}
+
+function onLinkPointerLeave(id: string): void {
+  if (hoverLinkId.value === id) hoverLinkId.value = null
+}
+
+/** 双击节点 = 按「打开详情」（**不**改变当前视野与选中状态）。 */
+function onNodeDoubleClick(id: string): void {
+  if (gestureMoved || touchGesture) return
+  const data = nodeAt(id)
+  if (!data || !isEntryNode(data)) return
+  emit('open-entry', String(data.entry?.entry_id ?? id))
+}
+
+/** 选中连线后由工作台显示关系及其依据。 */
+function onLinkClick(id: string): void {
+  if (gestureMoved) return
+  const relation = getRelation(id)
+  if (!relation) return
+  userAdjustedView.value = true
+  emit('pick-relation', relation)
+}
+
+function hideHover(): void {
+  hoverNodeId.value = null
+  hoverLinkId.value = null
+}
+
+function clearHover(): void {
+  hideHover()
+  legendLock.value = null
+}
+
+/** tooltip 内容：标题 + 种类/类型 + **三套状态全量**（不合并、未知取值照实说）+ 连接数口径。 */
+const hoverCard = computed(() => {
+  const id = hoverNodeId.value
+  if (!id) return null
+  const data = nodeAt(id)
+  if (!data) return null
+  return {
+    title: nodeTitle(data),
+    typeLabel: nodeTypeLabel(data),
+    icon: nodeIcon(data),
+    marks: nodeMarks(data),
+  }
+})
+
+/** tooltip 定位：贴鼠标右下 14px，并夹在画布内，避免贴边时被裁掉。 */
+const hoverCardStyle = computed(() => {
+  const width = Math.min(300, size.value.w - 16)
+  const point = hoverPoint.value
+  const left = Math.min(Math.max(8, point.x + 14), Math.max(8, size.value.w - width - 8))
+  const top = Math.min(Math.max(8, point.y + 14), Math.max(8, size.value.h - 150))
+  return { left: `${left}px`, top: `${top}px`, width: `${width}px` }
+})
+
+/** 视图中心对应的**布局坐标**：方向键在"还没有锚点"时从最靠近视野中心的节点开始走。 */
+function nearestToViewCenter(): string | null {
+  const center = viewCenter()
+  const target = { x: (center.x - view.value.x) / view.value.k, y: (center.y - view.value.y) / view.value.k }
+  let best: string | null = null
+  let bestDistance = Infinity
+  for (const node of frame.value) {
+    const distance = Math.hypot(node.x - target.x, node.y - target.y)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      best = node.id
+    }
+  }
+  return best
+}
+
+/**
+ * 方向键遍历：在锚点节点**该方向的锥形范围**里选最对齐的一个（其次选最近的）。
+ *
+ * WHY 用锥形而不是"最近的节点"：图上节点是散开的，单纯取最近会让"按右方向键却跳到左上方"。
+ * 锥形（投影 > 0.2，约 ±78°）保证方向与按键一致；找不到就不动，绝不硬跳一个反向节点。
+ */
+function nearestInDirection(anchorId: string | null, dx: number, dy: number): string | null {
+  const positions = positionById.value
+  const anchor = (anchorId ? positions.get(anchorId) : null) ?? null
+  const from = anchor ?? (() => {
+    const id = nearestToViewCenter()
+    return id ? positions.get(id) ?? null : null
+  })()
+  if (!from) return null
+  const pool = frame.value.filter((node) => node.id !== anchorId)
+  let best: string | null = null
+  let bestScore = -Infinity
+  for (const point of pool) {
+    const vx = point.x - from.x
+    const vy = point.y - from.y
+    const distance = Math.hypot(vx, vy)
+    if (distance < 1e-6) continue
+    const projection = (vx * dx + vy * dy) / distance
+    if (projection <= 0.2) continue
+    // 更对齐优先；同样对齐时更近的优先（分母上的距离项把"近"变成加分）
+    const score = projection + 1 / (1 + distance / 200)
+    if (score > bestScore) {
+      bestScore = score
+      best = point.id
+    }
+  }
+  return best
+}
+
+const DIRECTION_KEYS: Record<string, [number, number]> = {
+  ArrowRight: [1, 0],
+  ArrowLeft: [-1, 0],
+  ArrowDown: [0, 1],
+  ArrowUp: [0, -1],
+}
+
+/** 图上键盘操作（规范 §3 的键盘表）；在 SVG 上监听，不干扰图外表单。 */
+function onGraphKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+  const direction = DIRECTION_KEYS[event.key]
+  if (direction) {
+    event.preventDefault()
+    const anchor = focusedNodeId.value ?? selectedEntryId.value
+    const next = anchor ? nearestInDirection(anchor, direction[0], direction[1]) : nearestToViewCenter()
+    if (next) {
+      hoverNodeId.value = null
+      focusNode(next)
+      panNodeIntoView(next)
+    }
+    return
+  }
+  if (event.key === 'Escape') {
+    event.stopPropagation()
+    event.preventDefault()
+    if (closeGraphToolPanel()) return
+    clearHover()
+    emit('dismiss')
+    return
+  }
+  if (event.key === '/') {
+    event.preventDefault()
+    emit('focus-search')
+    return
+  }
+  if (event.key === '+' || event.key === '=') {
+    event.preventDefault()
+    zoomBy(1.25)
+    return
+  }
+  if (event.key === '-' || event.key === '_') {
+    event.preventDefault()
+    zoomBy(0.8)
+    return
+  }
+  if (event.key === '0') {
+    event.preventDefault()
+    fitView()
+    return
+  }
+  if (event.key === 'p' || event.key === 'P') {
+    event.preventDefault()
+    appearance.value = { ...appearance.value, paused: !appearance.value.paused }
+  }
+}
+
+/* ── 双指缩放（触屏）────────────────────────────────────────────────────────
+   单指在节点上仍是拖拽节点、在背景仍是平移；两指进入捏合，并**立即取消**单指动作，
+   否则捏合过程中节点会被第一根手指拖着跑。所有指针在 up/cancel 时从表里移除。 */
+
+const pinchPointers = new Map<number, { x: number; y: number }>()
+let pinchState: { distance: number; layoutX: number; layoutY: number; k: number } | null = null
+
+function pinchGeometry() {
+  const [a, b] = pinchPointers.values()
+  if (!a || !b) return null
+  return { distance: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+}
+
+function beginPinch(): void {
+  gestureMoved = true
+  dragging.value = null
+  panning.value = null
+  edgePress = null
+  const geometry = pinchGeometry()
+  if (!geometry || geometry.distance < 1) return
+  const center = toLayoutPoint(geometry.x, geometry.y)
+  pinchState = { distance: geometry.distance, k: view.value.k, layoutX: center.x, layoutY: center.y }
+}
+
+function updatePinch(): void {
+  if (!pinchState) return
+  const geometry = pinchGeometry()
+  const rect = svgEl.value?.getBoundingClientRect()
+  if (!geometry || !rect) return
+  const next = clampScale(pinchState.k * geometry.distance / pinchState.distance)
+  view.value = {
+    x: geometry.x - rect.left - pinchState.layoutX * next,
+    y: geometry.y - rect.top - pinchState.layoutY * next,
+    k: next,
+  }
+  userAdjustedView.value = true
+}
+
+function trackPointerDown(event: PointerEvent): void {
+  pinchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+  if (pinchPointers.size === 2) beginPinch()
+}
+
+function trackPointerMove(event: PointerEvent): void {
+  if (!pinchPointers.has(event.pointerId)) return
+  pinchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+  updatePinch()
+}
+
+function trackPointerUp(event: PointerEvent): void {
+  pinchPointers.delete(event.pointerId)
+  if (pinchPointers.size < 2) pinchState = null
+}
+
+function setNodeEl(id: string, element: unknown): void {
+  if (element instanceof SVGElement) nodeEls.set(id, element as SVGGElement)
+  else nodeEls.delete(id)
+}
+
+const tabNodeId = computed(() => {
+  const current = focusedNodeId.value ?? selectedEntryId.value
+  if (current && positionById.value.has(current)) return current
+  return nearestToViewCenter()
+})
+
+function focusNode(id?: string | null): void {
+  const target = (id ? nodeEls.get(id) : undefined) ?? svgEl.value
+  target?.focus({ preventScroll: true })
+}
+
+function onNodeFocus(id: string): void {
+  focusedNodeId.value = id
+  keyboardInGraph.value = true
+}
+
+function onFocusOut(event: FocusEvent): void {
+  if (!(event.relatedTarget instanceof Node) || !svgEl.value?.contains(event.relatedTarget)) keyboardInGraph.value = false
+}
+
+function selectById(id: string): void {
+  const node = nodeAt(id)
+  if (!node) return
+  userAdjustedView.value = true
+  legendLock.value = null
+  emit('pick-node', node)
+}
+
+function onNodeClick(id: string, event: MouseEvent): void {
+  if (!gestureMoved || event.detail === 0) selectById(id)
+}
+
+function toggleGraphTool(tool: 'settings' | 'legend'): void {
+  const state = tool === 'settings' ? settingsOpen : legendOpen
+  const other = tool === 'settings' ? legendOpen : settingsOpen
+  state.value = !state.value
+  other.value = false
+}
+
+function closeGraphToolPanel(): boolean {
+  const toggle = settingsOpen.value ? settingsToggle : legendOpen.value ? legendToggle : null
+  if (!toggle) return false
+  settingsOpen.value = false
+  legendOpen.value = false
+  toggle.value?.focus()
+  return true
+}
+
+function onToolEscape(event: KeyboardEvent): void {
+  if (!closeGraphToolPanel()) return
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+function onOutsidePointerDown(event: PointerEvent): void {
+  if (event.target instanceof Node && !toolPanel.value?.contains(event.target) && !legendPanel.value?.contains(event.target)) {
+    settingsOpen.value = false
+    legendOpen.value = false
+  }
 }
 
 /* ── 关系文案（类型 / 方向 / 依据）────────────────────────────────────── */
@@ -972,127 +1389,13 @@ function relationLabel(relation: WikiGraphRelation): string {
   return String(relation.label || relation.relation_type || '（无类型字段）')
 }
 
-function relationDirectionText(relation: WikiGraphRelation, focus: string | null): string {
-  const src = nodeIndex.value.get(String(relation.src))
-  const dst = nodeIndex.value.get(String(relation.dst))
-  const srcTitle = src ? nodeTitle(src) : String(relation.src)
-  const dstTitle = dst ? nodeTitle(dst) : String(relation.dst)
-  const directed = relation.direction !== 'undirected'
-  const head = directed
-    ? `${srcTitle} → ${dstTitle}`
-    : `${srcTitle} — ${dstTitle}（无向）`
-  if (!focus) return head
-  if (relation.src === focus) return `出边：${head}`
-  if (relation.dst === focus) return `入边：${head}`
-  return head
-}
-
-/** 依据（`basis`）：只展示**存在**的键，缺失就不写，不替它补默认值。 */
-function relationBasisText(relation: WikiGraphRelation): string {
-  const basis = relation.basis
-  if (!basis || typeof basis !== 'object') return '（服务端未给依据字段）'
-  const parts = Object.entries(basis)
-    .filter(([, value]) => value !== null && value !== undefined && value !== '')
-    .map(
-      ([key, value]) =>
-        `${key}=${typeof value === 'object' ? JSON.stringify(value) : String(value)}`,
-    )
-  return parts.length ? parts.join(' · ') : '（依据字段存在但为空）'
-}
-
-function relationNote(relation: WikiGraphRelation): string {
-  const notes: string[] = [
-    `类型代码 ${relation.relation_type}；来源 ${relation.origin ?? '（未给）'}/${
-      relation.raw_type ?? '（未给）'
-    }`,
-  ]
-  if (relation.supported === false) {
-    notes.push(`该关系类型未被支持：${relation.unsupported_reason ?? '未给原因'}（不改写成已知类型）`)
-  }
-  if (relation.rule_version) notes.push(`规则版本 ${relation.rule_version}`)
-  if (relation.basis_note) notes.push(String(relation.basis_note))
-  if (relation.provenance_incomplete?.applies) notes.push('该关系的出处记录不完整（服务端已声明）')
-  return notes.join(' · ')
-}
-
-/* ── 提示语：每一条都对应一个真实的服务端字段，没有一句是推测 ───────────── */
-
-const WARNING_TEXT: Record<string, string> = {
-  AUTHORIZATION_FILTERED:
-    '部分对象因权限被过滤：本次考虑的对象数与实际可见数不一致。“看不到”不等于“不存在”。',
-  CURSOR_RESET_ON_FILTER_CHANGE: '筛选条件变化，服务端已忽略旧游标并重新返回第一批。',
-  WIKI_GRAPH_LIMIT_REACHED: `已达到显示上限（${FORCE_LIMITS.maxNodes} 节点 / ${FORCE_LIMITS.maxRelations} 关系），请缩小范围。`,
-}
-
-const warningTexts = computed(() =>
-  warnings.value.map((code) => WARNING_TEXT[code] ?? `服务端提示：${code}`),
-)
-
-const scopeLine = computed(
-  () =>
-    scopeDescription.value ||
-    '当前授权范围图（不是全库全图）：只包含本次授权、当前图层、已加载的节点与关系。',
-)
-
-const loadedLine = computed(
-  () =>
-    `已加载 ${loaded.value.nodes} / 上限 ${limits.value.nodes} 个节点、` +
-    `${loaded.value.relations} / 上限 ${limits.value.relations} 条关系` +
-    '（口径：当前授权 + 当前图层 + 已加载）',
-)
-
-/** 分页 / 截断**分别**标明（契约 §5.2 第 4 条：不得混成一句）。 */
-const pagingText = computed(() => {
-  if (limitReached.value) {
-    return `已截断：达到上限 ${limitReached.value.nodes} 节点 / ${limitReached.value.relations} 关系，不能再通过继续加载绕过${
-      truncatedReason.value ? `（原因码 ${truncatedReason.value}）` : ''
-    }。`
-  }
-  if (truncatedReason.value) return `已截断（原因码 ${truncatedReason.value}）。`
-  if (hasMore.value) return '尚有后续：本页只是当前授权范围图的一部分，可以继续加载。'
-  return '本页已到当前授权范围图的末尾（这不是“全库只有这些”的结论）。'
-})
-
-const demoDataLine = computed(() => {
-  const flagged = nodes.value.filter((node) => node.entry?.demo_data)
-  if (!flagged.length) return ''
-  return `${flagged.length} 个已加载词条标记为 demo_data=true：本库数据是合成演示数据，不代表真实工厂数据、真实审批或独立准确率结论。`
-})
-
-/** 非词条图层的节点形状，契约只冻结了 `node_kind`/`node_id` + 各自载荷，这里如实说明。 */
-const nonEntryLayerNote = computed(() =>
-  filters.value.layer === 'entries'
-    ? ''
-    : '非「词条关系」图层：节点没有词条的三套状态，标题取自该图层自身的可读字段（运行问题 / 证据来源），卡片里不会伪造词条状态。',
-)
-
-const catalog = computed(() =>
-  nodes.value
-    .map((node) => ({ id: nodeIdOf(node), node, title: nodeTitle(node) }))
-    .sort((a, b) => a.title.localeCompare(b.title, 'zh-Hans-CN')),
-)
-
-const statusText = computed(() => {
-  if (loading.value) return '正在加载当前授权范围图…'
-  if (error.value) return ''
-  if (stopReason.value === 'converged') return `布局已收敛（${iterationsUsed.value} 次迭代），已停止计算。`
-  if (stopReason.value === 'iterations') {
-    return `布局达到迭代上限 ${iterationBudget.value} 次，已停止计算。`
-  }
-  if (stopReason.value === 'duration') {
-    return `布局达到运行时长上限 ${durationBudgetMs.value / 1000} 秒，已停止计算。`
-  }
-  if (stopReason.value === 'stopped') return '布局已停止（暂停或页面不在前台）。'
-  return ''
-})
-
 /* ── 生命周期与监听 ───────────────────────────────────────────────────────── */
 
 function onVisibilityChange(): void {
   if (document.hidden) {
     // 页面隐藏 → 立即停止模拟（契约 §9.3 第 1 条）。
     stopSimulation()
-    stopReason.value = 'stopped'
+
   }
 }
 
@@ -1104,13 +1407,18 @@ function measure(): void {
   const element = canvas.value
   if (!element) return
   const rect = element.getBoundingClientRect()
-  if (rect.width > 40 && rect.height > 40) {
-    size.value = { w: Math.round(rect.width), h: Math.round(rect.height) }
-  }
+  if (!(rect.width > 40 && rect.height > 40)) return
+  const next = { w: Math.round(rect.width), h: Math.round(rect.height) }
+  const changed = next.w !== size.value.w || next.h !== size.value.h
+  size.value = next
+  if (changed) maybeAutoFit()
 }
 
 onMounted(async () => {
   measure()
+  updateLabelFont()
+  document.fonts?.addEventListener('loadingdone', updateLabelFont)
+  document.addEventListener('pointerdown', onOutsidePointerDown)
   resizeObserver = new ResizeObserver(() => measure())
   if (canvas.value) resizeObserver.observe(canvas.value)
 
@@ -1122,12 +1430,16 @@ onMounted(async () => {
   await reload()
 })
 
+onDeactivated(stopSimulation)
 onBeforeUnmount(() => {
+  document.fonts?.removeEventListener('loadingdone', updateLabelFont)
   stopSimulation()
   resizeObserver?.disconnect()
   resizeObserver = null
   motionQuery?.removeEventListener?.('change', onMotionChange)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  document.removeEventListener('pointerdown', onOutsidePointerDown)
+  ++fetchToken
   if (debounceTimer != null) window.clearTimeout(debounceTimer)
 })
 
@@ -1141,11 +1453,32 @@ watch(
   },
 )
 
-/** 图层变化 → 重新取得授权数据并**重置已加载集合**（契约 §9.2 / §4 语义 4）。 */
+function rangeKey(): string {
+  return JSON.stringify([spaceIdResolved.value, filters.value.layer, otherFiltersKey.value])
+}
+
+// Returning from a neighborhood fetches fresh pages. Only geometry survives the view change.
 watch(
-  () => filters.value.layer,
-  () => {
-    void reload()
+  [() => filters.value.layer, () => props.neighborhood],
+  ([layer, neighborhood], [previousLayer, previousNeighborhood]) => {
+    if (debounceTimer != null) window.clearTimeout(debounceTimer)
+    debounceTimer = null
+    let restore: RangePositions | undefined
+    if (layer !== previousLayer) {
+      rangePositions = undefined
+    } else if (neighborhood && !previousNeighborhood && pagesLoaded > 0) {
+      rangePositions = {
+        key: rangeKey(),
+        pages: pagesLoaded,
+        viewport: { ...view.value },
+        positions: new Map(frame.value.map((node) => [node.id, node])),
+        linkKey: layoutLinkKey(),
+      }
+    } else if (!neighborhood && previousNeighborhood) {
+      if (rangePositions?.key === rangeKey()) restore = rangePositions
+      rangePositions = undefined
+    }
+    void reload(restore)
   },
 )
 
@@ -1192,8 +1525,7 @@ watch(lowMotion, (enabled) => {
   if (enabled) {
     current.runToEnd()
     frame.value = current.nodes.map((node) => ({ ...node }))
-    iterationsUsed.value = current.iterations
-    stopReason.value = current.stopReason
+
     maybeAutoFit()
   } else if (!appearance.value.paused) {
     startSimulation()
@@ -1208,7 +1540,7 @@ watch(
     if (!current) return
     if (paused) {
       stopSimulation()
-      stopReason.value = 'stopped'
+
     } else {
       current.reheat()
       startSimulation()
@@ -1216,7 +1548,50 @@ watch(
   },
 )
 
+function centerSelected() {
+  const node = frame.value.find(item => item.id === selectedEntryId.value)
+  if (!node) return
+  const center = viewCenter()
+  view.value = { x: center.x-node.x*view.value.k, y: center.y-node.y*view.value.k, k:view.value.k }
+  userAdjustedView.value = true
+}
+function panNodeIntoView(id: string, rightInset = 0, bottomInset = 0): void {
+  const node = positionById.value.get(id)
+  if (!node) return
+  const { x, y, k } = view.value
+  const padding = screenRadius(node) + 10
+  const px = node.x * k + x
+  const py = node.y * k + y
+  const maxX = Math.max(padding, size.value.w - rightInset - padding)
+  const maxY = Math.max(padding, size.value.h - bottomInset - padding - LABEL_HEIGHT)
+  const dx = Math.max(padding, Math.min(maxX, px)) - px
+  const dy = Math.max(padding, Math.min(maxY, py)) - py
+  if (dx || dy) view.value = { x: x + dx, y: y + dy, k }
+  userAdjustedView.value = true
+}
+
+function ensureSelectedVisible(rightInset = 0, bottomInset = 0): void {
+  // ResizeObserver runs after Vue updates the grid. Measure synchronously for callers after nextTick.
+  measure()
+  const id = selectedEntryId.value
+  if (id) panNodeIntoView(id, rightInset, bottomInset)
+}
+
 defineExpose({
+  getNode: nodeAt,
+  getRelation,
+  getRelations,
+  getLoadedInfo: () => loaded.value,
+  ensureSelectedVisible,
+  focusNode,
+  closeToolPanel: closeGraphToolPanel,
+  getViewport: () => ({ ...view.value }),
+  restoreViewport(position: { x: number; y: number; k: number }) {
+    if (![position.x, position.y, position.k].every(Number.isFinite)) return
+    view.value = { x: position.x, y: position.y, k: clampScale(position.k) }
+    userAdjustedView.value = true
+  },
+  centerSelected,
   /** 供页面在"从详情回到图"时显式恢复视图（只改视图，不重排） */
   fitView,
   relayout: resetAndRelayout,
@@ -1225,7 +1600,7 @@ defineExpose({
 </script>
 
 <template>
-  <div class="wg-shell">
+  <div class="wg-shell" @keydown.esc="onToolEscape">
     <!-- ── 图区：右上角是紧凑的可折叠设置面板 ─────────────────────────────── -->
     <div ref="canvas" class="wg-canvas" :style="{ height: props.height }">
       <svg
@@ -1235,12 +1610,16 @@ defineExpose({
         :width="size.w"
         :height="size.h"
         role="group"
-        :aria-label="`当前授权范围图：${loaded.nodes} 个已加载节点、${loaded.relations} 条已加载关系。可以用 Tab 键在图外的词条目录里选择词条。`"
+        :tabindex="tabNodeId ? -1 : 0"
+        aria-label="当前授权范围图。使用方向键浏览节点，按 Enter 打开详情。"
         @wheel="onWheel"
         @pointerdown="onBackgroundPointerDown"
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"
         @pointercancel="onPointerUp"
+        @mouseleave="hideHover"
+        @keydown="onGraphKeydown"
+        @focusout="onFocusOut"
       >
         <defs>
           <marker
@@ -1248,8 +1627,9 @@ defineExpose({
             viewBox="0 0 10 10"
             refX="9"
             refY="5"
-            markerWidth="6"
-            markerHeight="6"
+            markerUnits="userSpaceOnUse"
+            :marker-width="6 / view.k"
+            :marker-height="6 / view.k"
             orient="auto-start-reverse"
           >
             <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155" />
@@ -1262,6 +1642,7 @@ defineExpose({
             v-for="link in renderLinks"
             :key="link.id"
             class="wg-link"
+            :class="{ 'wg-link-hovered': link.hovered }"
             :x1="link.x1"
             :y1="link.y1"
             :x2="link.x2"
@@ -1269,44 +1650,99 @@ defineExpose({
             vector-effect="non-scaling-stroke"
             :stroke="link.unsupported ? '#b45309' : '#64748b'"
             :stroke-dasharray="link.unsupported ? '3 3' : undefined"
-            :stroke-width="link.emphasized ? 1.6 : 1"
-            :stroke-opacity="link.dim ? Math.min(appearance.linkOpacity, 0.12) : appearance.linkOpacity"
+            :stroke-width="link.emphasized ? 1.8 : 1"
+            :opacity="link.dim ? Math.min(appearance.linkOpacity, 0.08) : link.emphasized ? Math.max(appearance.linkOpacity, 0.62) : appearance.linkOpacity"
+            pointer-events="none"
             :marker-end="link.arrow ? 'url(#wg-arrow)' : undefined"
           />
-          <!-- 关系类型标签：画在连线中点。只在小图或与选中项相连的边上出现，否则满屏文字。 -->
+          <!-- 透明热区：细线本身只有 1px，直接挂在 <line> 上几乎点不中。
+               热区宽度用 1/k 保持**屏幕恒定**的 12px，缩到很小也点得中。 -->
+          <line
+            v-for="link in renderLinks"
+            :key="`hit-${link.id}`"
+            class="wg-link-hit"
+            :data-relation-id="link.id"
+            :x1="link.x1"
+            :y1="link.y1"
+            :x2="link.x2"
+            :y2="link.y2"
+            :stroke-width="12 / view.k"
+            @pointerdown.stop="onLinkPointerDown"
+            @pointerenter="onLinkPointerEnter(link.id)"
+            @pointerleave="onLinkPointerLeave(link.id)"
+            @click.stop="onLinkClick(link.id)"
+          >
+            <title>{{ link.aria }}</title>
+          </line>
+          <!-- 选中的关系在两端之间显示名称。 -->
           <text
             v-for="link in renderLinks.filter((l) => l.label)"
             :key="`label-${link.id}`"
             class="wg-link-label"
             :x="(link.x1 + link.x2) / 2"
             :y="(link.y1 + link.y2) / 2"
-            :font-size="10 / view.k"
+            :font-size="LABEL_FONT_SIZE / view.k"
             text-anchor="middle"
             :opacity="link.dim ? 0.25 : 1"
           >
             {{ link.label }}
           </text>
 
+          <line
+            v-for="node in renderNodes.filter((item) => item.label?.callout)"
+            :key="`callout-${node.id}`"
+            class="wg-label-leader"
+            :x1="node.x"
+            :y1="node.y"
+            :x2="node.label!.x"
+            :y2="node.label!.y - LABEL_FONT_SIZE / view.k / 2"
+            vector-effect="non-scaling-stroke"
+            aria-hidden="true"
+          />
+
           <!-- 节点：圆点 + 标题；孤立节点（连接数 0）同样可点、可聚焦 -->
           <g
             v-for="node in renderNodes"
             :key="node.id"
+            :ref="(element) => setNodeEl(node.id, element)"
+            :data-node-id="node.id"
             class="wg-node"
             :class="{
               'wg-node-dim': node.dim,
               'wg-node-selected': node.selected,
               'wg-node-neighbor': node.neighbor,
+              'wg-node-focused': node.focused,
             }"
-            tabindex="0"
+            :tabindex="tabNodeId === node.id ? 0 : -1"
             role="button"
             :aria-label="node.aria"
+            :aria-pressed="node.selected"
+            @focus="onNodeFocus(node.id)"
             @pointerdown="onNodePointerDown(node.id, $event)"
+            @pointerenter="onNodePointerEnter(node.id, $event)"
+            @pointerleave="onNodePointerLeave(node.id)"
+            @dblclick.stop="onNodeDoubleClick(node.id)"
             @keydown.enter.prevent="selectById(node.id)"
             @keydown.space.prevent="selectById(node.id)"
-            @click="selectById(node.id)"
+            @click="onNodeClick(node.id, $event)"
           >
-            <!-- 透明的点击热区：屏幕尺寸恒定，所以缩得很小时小圆点也点得中 -->
-            <circle class="wg-hit" :cx="node.x" :cy="node.y" :r="Math.max(node.radius, 11 / view.k)" />
+            <!-- 点击热区以屏幕像素计，缩放时仍能命中。 -->
+            <circle class="wg-hit" :cx="node.x" :cy="node.y" :r="Math.max(node.radius, 14 / view.k)" />
+            <!-- 焦点环：选中 2px 主色、邻域 1.5px、悬停 1px。
+                 三态都用**线宽 + 半径**区分，不只靠颜色（契约 §9.2）。 -->
+            <circle
+              v-if="node.selected || node.neighbor || node.hovered"
+              class="wg-ring"
+              :class="{
+                'wg-ring-selected': node.selected,
+                'wg-ring-hovered': node.hovered && !node.selected,
+                'wg-ring-neighbor': node.neighbor && !node.selected && !node.hovered,
+              }"
+              :cx="node.x"
+              :cy="node.y"
+              :r="node.radius + (node.selected ? 4 : node.hovered ? 3.2 : 2.4) / view.k"
+              vector-effect="non-scaling-stroke"
+            />
             <circle
               class="wg-dot"
               :cx="node.x"
@@ -1314,41 +1750,62 @@ defineExpose({
               :r="node.radius"
               :fill="node.fill"
               :stroke="node.stroke"
+              :stroke-dasharray="node.kind === 'evidence_ref' ? '3 2' : node.kind === 'run' ? '1 2' : undefined"
               stroke-width="1"
               vector-effect="non-scaling-stroke"
             />
+            <g
+              class="wg-type-icon"
+              :transform="`translate(${node.x},${node.y}) scale(${Math.min(node.markScale * 0.65, node.radius / 18)})`"
+              aria-hidden="true"
+            >
+              <circle v-if="colors.enabled" r="13" />
+              <path :d="iconPath(node.icon)" transform="translate(-12,-12)" />
+            </g>
             <text
-              v-if="node.showLabel"
+              v-if="node.label"
               class="wg-label"
-              :x="node.x"
-              :y="node.y + node.labelOffset"
+              :class="{ 'wg-label-emphasized': node.label.emphasized }"
+              :x="node.label.x"
+              :y="node.label.y"
               text-anchor="middle"
-              :font-size="11 / view.k"
+              :font-size="LABEL_FONT_SIZE / view.k"
+              :stroke-width="3 / view.k"
             >
-              {{ node.title }}
+              {{ node.label.text }}
             </text>
-            <!-- 状态标识是**文字**，不是颜色（契约 §9.2） -->
-            <text
-              v-if="node.markText"
+            <g
+              v-for="mark in node.marks"
+              :key="mark.icon"
               class="wg-mark"
-              :x="node.x + node.radius * 0.95"
-              :y="node.y - node.radius * 0.75"
-              :font-size="10 / view.k"
+              :class="`tone-${mark.tone}`"
+              :transform="`translate(${node.x + node.radius * 0.76 + 3 * node.markScale}, ${node.y - node.radius * 0.76 - 3 * node.markScale}) scale(${0.56 * node.markScale}) translate(-12,-12)`"
+              aria-hidden="true"
             >
-              {{ node.markText }}
-            </text>
+              <title>{{ mark.text }}</title>
+              <path class="wg-mark-halo" :d="iconPath(mark.icon)" />
+              <path :d="iconPath(mark.icon)" />
+            </g>
           </g>
         </g>
       </svg>
 
       <!-- 右上角：紧凑的可折叠设置面板（四组） -->
-      <div class="wg-settings">
+      <div ref="toolPanel" class="wg-settings">
+        <div class="wg-tool-toggles">
+          <button ref="legendToggle" type="button" class="wg-vbtn" :aria-expanded="legendOpen" @click="toggleGraphTool('legend')">
+            图例
+          </button>
+          <button ref="settingsToggle" type="button" class="wg-vbtn" :aria-expanded="settingsOpen" @click="toggleGraphTool('settings')">
+            设置
+          </button>
+        </div>
+        <div v-show="settingsOpen" class="wg-settings-content">
         <WikiGraphSettings
           v-model:filters="filters"
           v-model:colors="colors"
           v-model:appearance="appearance"
           v-model:forces="forces"
-          :active-layer="activeLayer"
           :limit-reached="!!limitReached"
           :busy="loading || loadingMore"
           :legend="legend"
@@ -1357,213 +1814,145 @@ defineExpose({
           @relayout="resetAndRelayout"
           @toggle-pause="appearance = { ...appearance, paused: !appearance.paused }"
           @reset-colors="colors = { ...DEFAULT_COLOR_STATE }"
-        />
+        /></div>
       </div>
 
-      <!-- 图外（键盘可达）的视图控制：不拖拽也能缩放与恢复 -->
+      <!-- 悬停提示：标题 / 种类或类型 / **三套状态全量** / 连接数口径。
+           全部本地计算：不发请求、不触发重排（规范 §6）。 -->
+      <div
+        v-if="hoverCard"
+        class="wg-tip"
+        :style="hoverCardStyle"
+        data-testid="wiki-graph-tooltip"
+        role="tooltip"
+      >
+        <p class="wg-tip-title">{{ hoverCard.title }}</p>
+        <p class="wg-tip-kind"><WikiIcon :name="hoverCard.icon" :size="14" /> {{ hoverCard.typeLabel }}</p>
+        <ul v-if="hoverCard.marks.length" class="wg-tip-marks">
+          <li v-for="mark in hoverCard.marks" :key="mark.icon" :class="`tone-${mark.tone}`">
+            <WikiIcon :name="mark.icon" :size="14" />
+            <span>{{ mark.text }}</span>
+          </li>
+        </ul>
+      </div>
+
+      <!-- 图外（键盘可达）的视图控制：图标 + `aria-label`，不拖拽也能操作 -->
       <div class="wg-viewbar" role="group" aria-label="视图控制">
-        <button type="button" class="wg-vbtn" @click="zoomBy(1.25)">放大</button>
-        <button type="button" class="wg-vbtn" @click="zoomBy(0.8)">缩小</button>
-        <button type="button" class="wg-vbtn" @click="fitView()">恢复视图</button>
-        <span class="wg-vzoom" aria-live="polite">缩放 {{ view.k.toFixed(2) }}×</span>
+        <button
+          type="button"
+          class="wg-vbtn"
+          :title="`${iconLabel('zoom-in')}（+）`"
+          :aria-label="`${iconLabel('zoom-in')}（+）`"
+          @click="zoomBy(1.25)"
+        >
+          <WikiIcon name="zoom-in" :size="16" />
+        </button>
+        <button
+          type="button"
+          class="wg-vbtn"
+          :title="`${iconLabel('zoom-out')}（-）`"
+          :aria-label="`${iconLabel('zoom-out')}（-）`"
+          @click="zoomBy(0.8)"
+        >
+          <WikiIcon name="zoom-out" :size="16" />
+        </button>
+        <button
+          type="button"
+          class="wg-vbtn"
+          :title="`${iconLabel('fit')}（0）`"
+          :aria-label="`${iconLabel('fit')}（0）`"
+          @click="fitView()"
+        >
+          <WikiIcon name="fit" :size="16" />
+        </button>
       </div>
 
       <!-- 空态 / 加载 / 出错：三种情况分开说，绝不用"没有数据"盖住失败 -->
       <div v-if="loading" class="wg-overlay">正在加载当前授权范围图…</div>
       <div v-else-if="error" class="wg-overlay wg-overlay-error" role="alert">
-        <p class="wg-overlay-title">加载失败（{{ errorCode || 'WIKI_LOAD_FAILED' }}）</p>
+        <p class="wg-overlay-title">图谱加载失败</p>
         <p class="wg-overlay-note">{{ error }}</p>
-        <p class="wg-overlay-note">
-          这不是“没有数据”：读取失败与空集合是两件事，所以这里不显示空态文案。
-        </p>
-        <button type="button" class="wg-vbtn" @click="reload()">重新加载</button>
+        <button type="button" class="wg-vbtn" @click="reload(retryRestore)">重新加载</button>
       </div>
       <div v-else-if="!nodes.length" class="wg-overlay">
-        <p class="wg-overlay-title">当前授权范围内没有可显示的节点</p>
-        <p class="wg-overlay-note">
-          服务端本次考虑 {{ authorizedScope.nodes_considered }} 个对象、返回
-          {{ authorizedScope.nodes_visible }} 个。图是空的<strong>不等于</strong>知识库是空的：
-          可能是筛选条件过窄、当前图层没有数据，或这些对象不在本次授权范围内
-          （受权限过滤时服务端会给出 AUTHORIZATION_FILTERED 提示）。
-        </p>
-        <p class="wg-overlay-note">
-          圆点大小只表示当前授权且已加载的连接数，位置只用于排布——两者都不代表任何结论。
-        </p>
+        <p class="wg-overlay-title">当前范围内没有可显示的节点</p>
+        <p class="wg-overlay-note">可以切换图层或调整筛选后再试。</p>
+      </div>
+
+      <div v-if="!loading && !error" class="wg-range-strip">
+        <p v-if="limitReached" class="wg-range-note">已达图谱显示上限，可缩小筛选范围</p>
+        <p v-else-if="truncatedReason" class="wg-range-note">部分关系已截断</p>
+        <p v-if="warnings.includes('AUTHORIZATION_FILTERED')" class="wg-range-note">部分对象受访问权限限制</p>
+        <p v-if="loadMoreError" class="wg-range-note" role="alert">加载下一批失败</p>
+        <button v-if="hasMore && !limitReached" type="button" class="wg-vbtn" :disabled="loadingMore" @click="loadMore()">
+          {{ loadingMore ? '加载中…' : loadMoreError ? '重试' : '加载更多' }}
+        </button>
       </div>
     </div>
 
-    <!-- ── 图外可聚焦的词条目录：无需拖拽、无需辨色也能选词条 ─────────────── -->
-    <div class="wg-panels">
-      <section class="wg-card" aria-labelledby="wg-catalog-title">
-        <h3 id="wg-catalog-title" class="wg-card-title">
-          词条目录<span class="wg-card-note">可聚焦，Enter 选择；不依赖拖拽或辨色</span>
-        </h3>
-        <p v-if="catalog.length" class="wg-card-note">
-          目录按标题排序，共 {{ catalog.length }} 个<strong>已加载</strong>节点。每条依次是：词条类型、
-          三套状态、已加载连接数，以及状态标识（文字，不是颜色）。
-        </p>
-        <!-- 词条目录每条去框改橙条后，再逐条淡入（Vue Bits 的 AnimatedList）。 -->
-        <AnimatedList v-if="catalog.length" tag="ul" class="wg-catalog">
-          <li v-for="item in catalog" :key="item.id">
-            <button
-              type="button"
-              class="wg-catalog-btn"
-              :class="{ 'wg-catalog-btn-active': item.id === selectedEntryId }"
-              :aria-current="item.id === selectedEntryId ? 'true' : undefined"
-              @click="selectById(item.id)"
-            >
-              <span class="wg-catalog-title">{{ item.title }}</span>
-              <span class="wg-catalog-meta">
-                <template v-if="isEntryNode(item.node)">
-                  {{ entryTypeText(item.node) || '未标注类型' }} · 发布
-                  {{ publicationText(item.node) }} · 核验 {{ assertionText(item.node) }} · 来源
-                  {{ validityText(item.node) }}
-                </template>
-                <template v-else>{{ nodeKindLabel(String(item.node.node_kind)) }}</template>
-                · 已加载连接 {{ loadedDegree(item.id) }}
-              </span>
-              <span v-if="statusMarks(item.node).length" class="wg-catalog-marks">
-                {{ statusMarks(item.node).map((mark) => `${mark.glyph} ${mark.text}`).join('；') }}
-              </span>
-            </button>
-          </li>
-        </AnimatedList>
-        <p v-else class="wg-card-note">当前授权范围内没有已加载的节点，目录为空。</p>
-      </section>
-
-      <section class="wg-card" aria-labelledby="wg-selection-title">
-        <h3 id="wg-selection-title" class="wg-card-title">
-          选中的词条<span class="wg-card-note">打开详情不会改变当前视野与选中状态</span>
-        </h3>
-        <template v-if="selectedNode">
-          <p class="wg-sel-title">{{ nodeTitle(selectedNode) }}</p>
-          <p class="wg-card-note">{{ selectedNode.node_id }}</p>
-          <template v-if="selectedEntry">
-            <dl class="wg-kv">
-              <dt>词条类型</dt>
-              <dd>{{ entryTypeText(selectedNode) || '未标注类型' }}</dd>
-              <dt>分类</dt>
-              <dd>{{ selectedEntry.category || '（未分类）' }}</dd>
-              <dt>发布流程状态</dt>
-              <dd>{{ publicationText(selectedNode) }}</dd>
-              <dt>核验状态</dt>
-              <dd>{{ assertionText(selectedNode) }}</dd>
-              <dt>来源有效性</dt>
-              <dd>{{ validityText(selectedNode) }}</dd>
-              <dt>已加载连接数</dt>
-              <dd>{{ loadedDegree(selectedNode.node_id) }}（当前授权 + 当前图层 + 已加载）</dd>
-              <dt>证据引用数</dt>
-              <dd>{{ selectedEntry.evidence_ref_count }}</dd>
-              <dt>词条自报的可见关系数</dt>
-              <dd>
-                {{ selectedEntry.relation_counts?.visible ?? '（字段缺失）' }}
-                （口径 {{ selectedEntry.relation_counts?.scope ?? '（缺失）' }}；
-                该词条层面是否被截断：{{
-                  selectedEntry.relation_counts?.truncated == null
-                    ? '（字段缺失）'
-                    : selectedEntry.relation_counts.truncated
-                      ? '是'
-                      : '否'
-                }}）
-              </dd>
-              <dt>版本数</dt>
-              <dd>{{ selectedEntry.revision_count }}</dd>
-              <dt>演示数据</dt>
-              <dd>{{ selectedEntry.demo_data ? '是（demo_data=true）' : '否' }}</dd>
-            </dl>
-            <p v-if="statusMarks(selectedNode).length" class="wg-card-note">
-              状态标识：{{
-                statusMarks(selectedNode)
-                  .map((mark) => `${mark.glyph} ${mark.text}`)
-                  .join('；')
-              }}
-            </p>
-            <p class="wg-card-note">
-              三套状态来自服务端三个独立字段，<strong>不合并</strong>成一个“总状态”；
-              上面每一项都能在详情与溯源里逐条核对。
-            </p>
-            <div class="wg-actions">
-              <button type="button" class="wg-vbtn" @click="emit('open-entry', selectedNode.node_id)">
-                打开详情
-              </button>
-              <a
-                class="wg-vbtn"
-                :href="`/v1/wiki/entries/${encodeURIComponent(selectedNode.node_id)}/export`"
-              >
-                导出 Markdown
-              </a>
-            </div>
-          </template>
-          <p v-else class="wg-card-note">
-            该节点不是词条（node_kind={{ selectedNode.node_kind }}），没有词条的三套状态；
-            这里只显示它在当前图里的已加载连接数。
-          </p>
-
-          <h4 class="wg-sub-title">关系（{{ selectedRelations.length }} 条，来自已加载集合）</h4>
-          <ul v-if="selectedRelations.length" class="wg-relations">
-            <li v-for="relation in selectedRelations" :key="relation.relation_id" class="wg-relation">
-              <p class="wg-relation-head">
-                {{ relationLabel(relation) }}
-                <span class="wg-relation-dir">{{ relationDirectionText(relation, selectedEntryId) }}</span>
-              </p>
-              <p class="wg-relation-note">{{ relationNote(relation) }}</p>
-              <p class="wg-relation-note">依据：{{ relationBasisText(relation) }}</p>
-              <button
-                type="button"
-                class="wg-linkbtn"
-                @click="selectById(relation.src === selectedEntryId ? relation.dst : relation.src)"
-              >
-                选中另一端
-              </button>
-            </li>
-          </ul>
-          <p v-else class="wg-card-note">
-            这个节点在<strong>已加载集合</strong>里没有关系。它是一个孤立节点：仍然可见、可点击；
-            也可能只是它的关系还没被加载（有后续时可以继续加载）。
-          </p>
-        </template>
-        <p v-else class="wg-card-note">
-          还没有选中词条。点击图上的圆点，或在上面的目录里选一个。选中后这里会列出关系类型、
-          方向与依据。
-        </p>
-      </section>
+    <div v-show="legendOpen" ref="legendPanel" class="wg-panels">
 
       <section class="wg-card" aria-labelledby="wg-scope-title">
-        <h3 id="wg-scope-title" class="wg-card-title">范围与边界</h3>
-        <p class="wg-card-note wg-scope">{{ scopeLine }}</p>
-        <p class="wg-card-note">{{ loadedLine }}</p>
-        <p class="wg-card-note">{{ pagingText }}</p>
-        <p v-if="nonEntryLayerNote" class="wg-card-note">{{ nonEntryLayerNote }}</p>
-        <p v-if="demoDataLine" class="wg-card-note">{{ demoDataLine }}</p>
-        <ul v-if="warningTexts.length" class="wg-warn-list">
-          <li v-for="text in warningTexts" :key="text">{{ text }}</li>
-        </ul>
-        <p v-if="asOf" class="wg-card-note wg-meta">数据时刻（服务端 as_of）：{{ asOf }}</p>
-        <p v-if="statusText" class="wg-card-note wg-meta">{{ statusText }}</p>
-        <div v-if="hasMore && !limitReached" class="wg-actions">
-          <button type="button" class="wg-vbtn" :disabled="loadingMore" @click="loadMore()">
-            {{ loadingMore ? '加载中…' : '继续加载下一批' }}
-          </button>
-        </div>
+        <h3 id="wg-scope-title" class="wg-card-title">图例</h3>
 
-        <h4 class="wg-sub-title">这些视觉编码各表示什么</h4>
-        <ul class="wg-legend-notes">
-          <li>
-            <strong>圆点大小</strong>只表示当前授权且已加载的连接数（有上下限的缩放）；
-            <strong>不</strong>表示置信度、权威或全库连接数。
-          </li>
-          <li>
-            <strong>细线</strong>代表实际已保存且允许访问的关系；未支持的关系类型用虚线并在清单里写明。
-          </li>
-          <li>
-            <strong>空间距离与布局位置</strong>只用于排布，<strong>不</strong>代表语义得分、可靠性或因果关系。
-          </li>
-          <li>
-            <strong>颜色</strong>（启用颜色组后）只区分词条类型或分类；冲突与核验状态另用文字标识表达，不靠颜色。
-          </li>
-          <li><strong>力度设置</strong>只改变布局，不改变任何关系或审核结果。</li>
-          <li>本图是<strong>当前授权范围图</strong>，不是全库全图；分页与截断状态分别标注在上面。</li>
-        </ul>
+        <div class="wg-legend" data-testid="wiki-graph-legend">
+          <section v-if="legendTypes.length" class="wg-legend-block">
+            <p class="wg-legend-label">节点类型</p>
+            <ul class="wg-legend-items">
+              <li v-for="item in legendTypes" :key="item.text">
+                <WikiIcon :name="item.icon" :size="16" />
+                <span class="wg-legend-text">{{ item.text }}</span>
+                <span class="wg-legend-count">{{ item.count }}</span>
+              </li>
+            </ul>
+          </section>
+          <section v-if="legendMarks.length" class="wg-legend-block">
+            <p class="wg-legend-label">异常标记</p>
+            <ul v-if="legendMarks.length" class="wg-legend-items">
+              <li :key="item.icon" v-for="item in legendMarks" :class="`tone-${item.tone}`">
+                <button
+                  type="button"
+                  class="wg-legend-btn"
+                  :class="{ 'is-locked': legendLock === item.icon }"
+                  :aria-pressed="legendLock === item.icon"
+                  :title="`只看带「${item.text}」标记的节点`"
+                  :data-testid="`wiki-legend-${item.icon}`"
+                  @click="toggleLegendLock(item.icon)"
+                >
+                  <WikiIcon :name="item.icon" :size="16" />
+                  <span class="wg-legend-text">{{ item.text }}</span>
+                  <span class="wg-legend-count">{{ item.count }}</span>
+                </button>
+              </li>
+            </ul>
+          </section>
+
+          <section v-if="legendLines.length || legendKinds.length" class="wg-legend-block">
+            <p class="wg-legend-label">线型与方向</p>
+            <ul class="wg-legend-items">
+              <li v-for="kind in legendKinds" :key="kind">
+                <span class="wg-legend-dot" :class="`is-${kind}`" aria-hidden="true"></span>
+                <span class="wg-legend-text">{{ nodeKindLabel(kind) }}节点</span>
+              </li>
+              <li v-for="line in legendLines" :key="line.key">
+                <span class="wg-legend-line" :class="`is-${line.key}`" aria-hidden="true"></span>
+                <span class="wg-legend-text">{{ line.label }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section v-if="colors.enabled && legend.length" class="wg-legend-block">
+            <p class="wg-legend-label">{{ colors.by === 'type' ? '类型颜色' : '分类颜色' }}</p>
+            <ul class="wg-legend-items">
+              <li v-for="item in legend" :key="item.key">
+                <span class="wg-legend-dot" :style="{ background: item.color }" aria-hidden="true"></span>
+                <span class="wg-legend-text">{{ item.label }}</span>
+              </li>
+            </ul>
+          </section>
+        </div>
+        <p v-if="legendTypes.length" class="wg-card-note">统计范围为已加载的图。圆点大小表示已加载连接数，位置用于排布。</p>
+        <p v-else class="wg-card-note">当前图暂无可用图例。</p>
       </section>
     </div>
   </div>
@@ -1592,7 +1981,6 @@ defineExpose({
   border: 1px solid var(--color-line);
   border-radius: 12px;
   overflow: hidden;
-  touch-action: none;
   /* 设置面板的宽度只在这里写一次：面板自己的 width 用 var() 读它，
      空态覆盖层的右侧留白也用它 —— 两处同一个数才不会互相追着改。 */
   --wg-settings-width: 300px;
@@ -1603,6 +1991,7 @@ defineExpose({
   width: 100%;
   height: 100%;
   cursor: grab;
+  touch-action: none;
   background: #ffffff;
 }
 
@@ -1660,22 +2049,260 @@ defineExpose({
   fill: var(--color-body);
   paint-order: stroke;
   stroke: #ffffff;
-  stroke-width: 3px;
   stroke-linejoin: round;
   pointer-events: none;
   user-select: none;
+  font-weight: 500;
 }
 
-.wg-node-selected .wg-label,
-.wg-node-neighbor .wg-label {
+.wg-label-emphasized {
   fill: var(--color-text);
   font-weight: 600;
 }
 
+.wg-label-leader {
+  pointer-events: none;
+  stroke: var(--color-accent);
+  stroke-width: 1;
+  stroke-opacity: 0.6;
+}
+
+/* ── 状态图标（自研图标，形状承载语义）─────────────────────────────────────
+   `stroke: currentColor` 由 `.tone-*` 决定；白色 halo 描边保证落在深色圆点边缘
+   或浅色背景上都看得清。图标不可交互（pointer-events: none），免得挡住节点点击。 */
 .wg-mark {
-  fill: #b45309;
   pointer-events: none;
   user-select: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wg-mark .wg-mark-halo {
+  stroke: #ffffff;
+  stroke-width: 3.6;
+}
+.wg-mark.tone-ok {
+  color: var(--color-ok);
+}
+.wg-mark.tone-info {
+  color: var(--color-info);
+}
+.wg-mark.tone-warn {
+  color: var(--color-warn);
+}
+.wg-mark.tone-danger {
+  color: var(--color-danger);
+}
+.wg-mark.tone-muted {
+  color: var(--color-muted);
+}
+
+/* ── 焦点环：选中 2px 主色、悬停 1.6px、邻域 1px 中性。
+   三态用**线宽 + 半径**区分，不只靠颜色（契约 §9.2）。 */
+.wg-ring {
+  fill: none;
+}
+.wg-ring-selected {
+  stroke: var(--color-accent);
+  stroke-width: 2;
+}
+.wg-ring-hovered {
+  stroke: var(--color-accent);
+  stroke-width: 1.6;
+  stroke-dasharray: 3 2;
+}
+.wg-ring-neighbor {
+  stroke: #94a3b8;
+  stroke-width: 1;
+}
+
+/* 连线的透明热区：细线只有 1px，直接点几乎点不中。 */
+.wg-link-hit {
+  stroke: transparent;
+  stroke-linecap: round;
+  cursor: pointer;
+}
+.wg-link-hovered {
+  stroke: var(--color-accent) !important;
+}
+
+/* ── 悬停提示（纯本地计算：不发请求、不重排）────────────────────────────── */
+.wg-tip {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  padding: 9px 11px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.10);
+}
+.wg-tip-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.wg-tip-kind {
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.wg-tip-marks {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.wg-tip-marks > li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13.5px;
+  color: var(--color-text);
+}
+.wg-tip-marks > li.tone-ok {
+  color: var(--color-ok);
+}
+.wg-tip-marks > li.tone-info {
+  color: var(--color-info);
+}
+.wg-tip-marks > li.tone-warn {
+  color: var(--color-warn);
+}
+.wg-tip-marks > li.tone-danger {
+  color: var(--color-danger);
+}
+.wg-tip-marks > li.tone-muted {
+  color: var(--color-muted);
+}
+.wg-vbtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* 图标按钮：正方形，图标居中；有文字的按钮仍按原样撑开 */
+.wg-viewbar .wg-vbtn:has(.wik-icon) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 28px;
+  padding: 4px 8px;
+}
+
+/* ── 结构化图例：状态图标（带计数）/ 线型 / 颜色 ────────────────────────── */
+.wg-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+.wg-legend-block {
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  padding: 9px 12px;
+}
+.wg-legend-label {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+.wg-legend-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wg-legend-items > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.wg-legend-items > li.tone-ok {
+  color: var(--color-ok);
+}
+.wg-legend-items > li.tone-info {
+  color: var(--color-info);
+}
+.wg-legend-items > li.tone-warn {
+  color: var(--color-warn);
+}
+.wg-legend-items > li.tone-danger {
+  color: var(--color-danger);
+}
+.wg-legend-text {
+  flex: 1;
+  min-width: 0;
+}
+.wg-legend-count {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted);
+}
+/* 图例条目本身是按钮：点一下只亮带这枚标记的节点（纯样式，不改筛选）。 */
+.wg-legend-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.wg-legend-btn:hover {
+  background: var(--color-panel);
+  border-color: var(--color-line);
+}
+.wg-legend-btn.is-locked {
+  border-color: var(--color-accent);
+  background: var(--color-panel);
+}
+.wg-legend-btn:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+/* 线型样例：与图上的细线同一套观感（低对比度、圆头） */
+.wg-legend-line {
+  flex-shrink: 0;
+  width: 34px;
+  height: 0;
+  border-top: 1.6px solid #64748b;
+  border-radius: 2px;
+}
+.wg-legend-line.is-unsupported {
+  border-top-style: dashed;
+  border-top-color: var(--color-warn);
+}
+.wg-legend-line.is-directed {
+  border-top-color: #334155;
+  position: relative;
+}
+.wg-legend-line.is-directed::after {
+  content: '';
+  position: absolute;
+  right: -1px;
+  top: -3px;
+  border-left: 5px solid #334155;
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
 }
 
 .wg-settings {
@@ -1712,29 +2339,33 @@ defineExpose({
   border-radius: 8px;
 }
 
-.wg-vzoom {
-  font-size: 12.5px;
-  color: var(--color-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 /* 视图缩放按钮：与其它按钮统一成蓝底白字加粗椭圆（原来是白底细描边） */
 .wg-vbtn {
-  padding: 3px 10px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--color-accent);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
+  color: var(--color-body);
+  font-size: 13.5px;
+  font-weight: 500;
   font-family: inherit;
   text-decoration: none;
   cursor: pointer;
 }
 
+/* 图内的按钮（视图控制、打开详情、继续加载）都是**次级**操作：
+   中性描边，不与真正的主操作抢同一个饱和蓝。 */
 .wg-vbtn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.22);
+  color: var(--color-text);
+}
+.wg-vbtn:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
 }
 
 .wg-vbtn:focus-visible {
@@ -1768,11 +2399,13 @@ defineExpose({
 }
 
 /* 覆盖层标题与其它页统一：蓝色、15px、600（出错态由下面一条改成红字，保留判据色） */
-.wg-overlay-title {
+.wg-overlay-title {  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 
 .wg-overlay-note {
@@ -1783,8 +2416,10 @@ defineExpose({
   color: var(--color-body);
 }
 
-.wg-overlay-error .wg-overlay-title {
-  color: #b91c1c;
+.wg-overlay-error .wg-overlay-title {  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-danger);
 }
 
 /* 单栏：三张卡片依次整宽排列。
@@ -1818,7 +2453,7 @@ defineExpose({
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 
 .wg-card-note {
@@ -1827,193 +2462,122 @@ defineExpose({
   line-height: 1.72;
   color: var(--color-text);
 }
-/* 次要信息（数据时刻、布局迭代次数等）：压小一档，不与主结论抢注意力。 */
-.wg-meta {
-  font-size: 12.5px;
-  color: var(--color-body);
-}
-
-.wg-scope {
-  color: var(--color-text);
-  font-weight: 500;
-}
-
-/* 子标题与其它页统一：蓝色、15px、600（原来是 13.5px 灰黑，属离群值） */
-.wg-sub-title {
-  margin: 6px 0 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-accent);
-}
-
-/* 选中词条标题：蓝色、15px、600 */
-.wg-sel-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-accent);
-}
-
-.wg-catalog {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 320px;
-  overflow-y: auto;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* 去框：词条目录每条原来是「浅灰底 + 圆角」的卡片，改成左侧橙色细条。橙色沿用本页「边界 / 需注意」的语义。 */
-.wg-catalog-btn {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: 6px 8px 6px 14px;
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
-  color: var(--color-text);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.wg-catalog-btn:hover {
-  border-left-color: #b45309;
-  background: rgba(217, 119, 6, 0.05);
-}
-
-.wg-catalog-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
-/* 选中项：左条换成蓝色并加浅蓝底 —— 去框之后需要一个和默认橙条不同的记号。 */
-.wg-catalog-btn-active {
-  border-left-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.07);
-}
-/* 选中项底色变浅蓝之后，里面的橙色状态标识会显得脏 —— 跟着一起换蓝。 */
-.wg-catalog-btn-active .wg-catalog-marks {
-  color: var(--color-accent);
-}
-
-.wg-catalog-title {
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.wg-catalog-meta {
-  font-size: 12.5px;
-  color: var(--color-body);
-}
-
-.wg-catalog-marks {
-  font-size: 12.5px;
-  color: #b45309;
-}
-
-.wg-kv {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 2px 10px;
-  margin: 0;
-  font-size: 13px;
-}
-
-.wg-kv dt {
-  color: var(--color-muted);
-}
-
-.wg-kv dd {
-  margin: 0;
-  color: var(--color-text);
-}
-
-.wg-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.wg-relations {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 280px;
-  overflow-y: auto;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.wg-relation {
-  padding: 6px 8px;
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-}
-
-.wg-relation-head {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.wg-relation-dir {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 400;
-  color: var(--color-body);
-}
-
-.wg-relation-note {
-  margin: 2px 0 0;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--color-text);
-  word-break: break-word;
-}
-
-.wg-linkbtn {
-  margin-top: 4px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-accent);
-  font-size: 12.5px;
-  font-family: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.wg-linkbtn:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
-.wg-warn-list {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: #b45309;
-}
-
-.wg-legend-notes {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--color-body);
-}
 
 @media (prefers-reduced-motion: reduce) {
   .wg-dot {
     transition: none;
   }
 }
+.wg-shell {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  gap: 0;
+  background: var(--color-panel);
+}
+.wg-shell .wg-canvas {
+  flex: 1;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+}
+.wg-shell .wg-viewbar {
+  left: auto;
+  right: 12px;
+}
+.wg-shell .wg-viewbar .wg-vbtn {
+  min-width: 40px;
+  min-height: 40px;
+}
+.wg-shell .wg-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 6px;
+  max-width: calc(100% - 20px);
+}
+.wg-tool-toggles {
+  display: flex;
+  gap: 6px;
+}
+.wg-tool-toggles .wg-vbtn {
+  min-height: 34px;
+}
+.wg-tool-toggles [aria-expanded='true'] {
+  background: var(--color-info-soft);
+  border-color: var(--color-accent);
+}
+.wg-shell .wg-settings-content {
+  width: min(300px, calc(100cqw - 20px));
+  max-height: calc(100% - 42px);
+  overflow: auto;
+  border-radius: 9px;
+  touch-action: pan-y;
+}
+.wg-shell .wg-panels {
+  position: absolute;
+  z-index: 4;
+  inset: 52px 10px auto auto;
+  display: block;
+  width: min(310px, calc(100% - 20px));
+  max-height: calc(100% - 114px);
+  overflow: auto;
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+}
+.wg-shell .wg-panels .wg-card {
+  padding: 12px 14px;
+  background: var(--color-panel);
+}
+.wg-legend-dot {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--color-muted);
+  border-radius: 50%;
+}
+.wg-legend-dot.is-evidence_ref { border-style: dashed; }
+.wg-legend-dot.is-run { border-style: dotted; }
+.wg-range-strip {
+  position: absolute;
+  z-index: 2;
+  left: 12px;
+  bottom: 14px;
+  max-width: calc(100% - 164px);
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.wg-range-note {
+  margin: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--color-warn);
+  background: var(--color-panel);
+}
+.wg-type-icon {
+  pointer-events: none;
+  fill: none;
+  stroke: #263244;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.wg-type-icon circle { fill: #fff; stroke: none; }
+.wg-node-focused .wg-dot { stroke-width: 2.5; }
+.wg-link-label {
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+  font-weight: 600;
+}
+.wg-shell .wg-ring-selected { stroke: var(--color-accent); }
+.wg-shell .wg-node-selected .wg-dot { stroke: var(--color-accent); }
+.wg-shell .wg-node-dim { opacity: 0.36; }
+.wg-shell .wg-overlay { padding: 18px; text-align: center; }
 </style>

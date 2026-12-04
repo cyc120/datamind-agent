@@ -23,13 +23,13 @@ from .sql_engine import (PROMPT_VERSION, ask, normalize_history, query_frame, se
 
 
 MODEL_ERROR_MESSAGES = {
-    "MODEL_KEY_MISSING": "尚未配置模型 API 密钥，请在左侧「模型接入」中填写并保存后重试。",
-    "MODEL_AUTH_FAILED": "模型服务拒绝了该 API 密钥，请在左侧「模型接入」中检查或更换密钥。",
+    "MODEL_KEY_MISSING": "尚未配置模型 API 密钥，请在左下角「模型配置」中填写并保存后重试。",
+    "MODEL_AUTH_FAILED": "模型服务拒绝了该 API 密钥，请在左下角「模型配置」中检查或更换密钥。",
     "MODEL_BALANCE_EMPTY": "上游模型账户额度不足或未开通计费，请在服务商侧充值后重试。",
     "MODEL_RATE_LIMITED": "上游模型服务限流，请稍后重试。",
     "MODEL_TIMEOUT": "调用模型服务超时，请重试。",
-    "MODEL_UNREACHABLE": "无法连接模型服务，请检查「模型接入」中的接口地址与网络。",
-    "MODEL_NOT_FOUND": "接口地址或模型名称不存在，请在左侧「模型接入」中核对。",
+    "MODEL_UNREACHABLE": "无法连接模型服务，请检查「模型配置」中的接口地址与网络。",
+    "MODEL_NOT_FOUND": "接口地址或模型名称不存在，请在左下角「模型配置」中核对。",
     "MODEL_EMPTY_RESPONSE": "模型返回了空内容（可能是模型名或推理参数不匹配），请检查模型配置。",
     "MODEL_UPSTREAM_ERROR": "上游模型服务返回错误，请稍后重试。",
 }
@@ -736,7 +736,3 @@ class DataMindAgent:
                     (claim_id,self.run_id,text,'warned' if row['compliance'] in {'needs_review','insufficient_evidence'} or row['agreement'] in {'needs_review','insufficient_evidence','unresolved'} else 'verified',
                      [vn],'medium',Json({'rule_version':result['rule_version'],'synthetic_demo':True,'overall_quality_not_asserted':True})))
         self._event('evidence.attached','industrial_agent','succeeded',output_summary={'node_count':len(nodes),'measurement_count':len(result['rows'])})
-
-
-# Preserve the existing Python entry point while the API now serves both routes.
-SQLAgent = DataMindAgent

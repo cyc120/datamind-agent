@@ -32,7 +32,6 @@ EDGE_TYPES = ('entity_match', 'version_scope', 'unit_equivalent', 'time_overlap'
 
 #: Which side of an industrial authority rule each source kind is. ``production`` is the SQL
 #: side, ``report`` the document side; this mirrors ``datamind.authority`` exactly.
-AUTHORITY_SIDES = {'sql': 'production', 'doc': 'report'}
 SIDE_SOURCE_KIND = {'production': 'sql', 'report': 'doc'}
 
 #: Relations that are semantically symmetric. They are stored in one canonical orientation

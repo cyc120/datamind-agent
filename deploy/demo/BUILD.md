@@ -26,7 +26,7 @@ Python 3.12 公式环境，满足根目录 `requirements-formula.txt`；这样�
 
 构建上下文在项目上一级的 `datamind-demo-build/build_context/`，由 `build_images.py` 的白名单生成，
 不复制 Git 历史、本机虚拟环境、私有上传、真实 `.env`、模型 API 密钥或开发数据库。
-三个模型缓存目录从项目的 `.cache/` 复制到镜像 `/opt/app/.cache/`：
+构建脚本按显式模型目录、`.cache/models/`、旧 `.cache/` 的顺序定位模型，复制到镜像的 `/opt/app/.cache/models/`。三个子目录为
 `fastembed/`、`ocr_models/`、`formula_models/`。这三个目录必须先准备齐全。
 如果外部构建缓存已有核验过的主依赖 wheel，并带 `wheelhouse/READY` 标记，
 主环境安装会直接复用；否则从包索引下载。

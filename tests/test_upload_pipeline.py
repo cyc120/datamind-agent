@@ -130,11 +130,17 @@ class UploadPipelineTests(unittest.TestCase):
         self.admin.headers['X-CSRF-Token'] = token
         self.assertEqual(self.dxf().status_code, 201, 'the fixture DXF must be accepted')
 
-        # The interface's per-suffix ceilings, exactly.
+        # The interface's per-suffix ceilings, exactly. The image suffixes arrived with the
+        # `image-native` plugin; TIFF carries a higher ceiling because an uncompressed scan
+        # legitimately exceeds 16 MiB.
         self.assertEqual(file_uploads.UPLOAD_LIMITS,
                          {'.dxf': 8 * 1024 * 1024, '.json': 1024 * 1024,
                           '.docx': 16 * 1024 * 1024, '.pptx': 16 * 1024 * 1024,
-                          '.xlsx': 16 * 1024 * 1024, '.pdf': 32 * 1024 * 1024})
+                          '.xlsx': 16 * 1024 * 1024, '.pdf': 32 * 1024 * 1024,
+                          '.png': 16 * 1024 * 1024, '.jpg': 16 * 1024 * 1024,
+                          '.jpeg': 16 * 1024 * 1024, '.tif': 32 * 1024 * 1024,
+                          '.tiff': 32 * 1024 * 1024, '.bmp': 16 * 1024 * 1024,
+                          '.webp': 16 * 1024 * 1024, '.gif': 16 * 1024 * 1024})
         # A streamed body over the ceiling is refused without ever being staged.
         before = set((self.root / 'data').rglob('upload-*'))
         with patch.dict(file_uploads.UPLOAD_LIMITS, {'.dxf': 16}):
@@ -172,10 +178,14 @@ class UploadPipelineTests(unittest.TestCase):
         response = self.dxf()
         self.assertEqual(response.status_code, 201, response.text)
         body = response.json()
-        self.assertEqual(set(body), {'upload_id', 'job_id', 'filename', 'media_type', 'status',
+        self.assertEqual(set(body), {'upload_id', 'job_id', 'filename', 'media_type',
+                                     'media_type_detected', 'recognition_state', 'status',
                                      'review_required'})
         self.assertEqual(body['filename'], 'dev-mm.dxf')
         self.assertEqual(body['media_type'], 'image/vnd.dxf')
+        # The signature answer travels with the upload, before any parse wave has run.
+        self.assertEqual(body['media_type_detected'], 'image/vnd.dxf')
+        self.assertEqual(body['recognition_state'], 'matched')
         self.assertEqual(body['status'], 'queued')
         self.assertTrue(body['review_required'])
         self.assertTrue(body['upload_id'].startswith('upl-'))
@@ -399,10 +409,16 @@ class UploadPipelineTests(unittest.TestCase):
         self.assertLessEqual({first['upload_id'], second['upload_id']}, ids)
         item = next(row for row in everything['uploads'] if row['upload_id'] == first['upload_id'])
         self.assertEqual(set(item), {'upload_id', 'job_id', 'document_id', 'filename',
-                                      'media_type', 'provenance', 'status', 'created_at',
+                                      'media_type', 'media_type_detected', 'recognition_state',
+                                      'provenance', 'status', 'created_at',
                                       'review_state', 'review_required', 'searchable',
                                       'index_state', 'index_note', 'index_error_code',
+                                      'index_cleanup_error_code', 'vector_index',
                                       'block_count', 'locator_count', 'unsupported_features'})
+        # The index fact travels with the list too: `approve` 409s while the current
+        # generation is still building its index, so a list-only client must be able to tell
+        # "pending" from "failed" without opening the detail.
+        self.assertEqual(item['vector_index'], 'embedded')
         # R05: the list states retrievability per item instead of leaving it to be inferred
         # from `status`/`review_state`.
         self.assertFalse(item['searchable'])

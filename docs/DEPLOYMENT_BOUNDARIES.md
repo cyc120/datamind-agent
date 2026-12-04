@@ -1,6 +1,6 @@
 # 部署边界与不安全配置
 
-**前端版本补充（2026-10-10）**：旧版前端已退役删除，本文页面提示与文件选择器描述属于旧版实现；后端权限、可检索门禁和 worker 接口保留，新版相应入口待接入，见 [前端评估](FRONTEND_NEXT_STEPS_20261010.md)。
+**前端版本补充（更新）**：旧版 `web/` 根目录前端已退役删除，新版 Vue 前端已接入全部工作台、文件上传、模型配置与治理视图（见 [前端六视图契约](FRONTEND_VIEWS.md)）；后端权限、可检索门禁和 worker 接口保持不变。
 
 日期：2026-10-09。本文件只记录**部署时必须知道的事实**：哪些默认值是安全的、哪些配置会**静默**削弱本仓库的安全前提。每条都在当前提交上实测过，未经验证的说法不写。
 
@@ -29,7 +29,7 @@
 
 ## 2. `--no-proxy-headers`：必须由启动脚本传入
 
-两个启动入口都已带上它（`scripts/start_local.sh:119`、`scripts/start_api_background.py:68`）。
+Shell 与 PowerShell 入口都调用 `scripts/start_api_background.py`，由它向 Uvicorn 传入该参数。
 
 **原因**：uvicorn 默认信任来自回环对端的 `X-Forwarded-For` 等转发头。若不关闭，`scope["client"]` 会被请求头改写，于是"是否来自本机"这个判断可被伪装——第 1 节的安全前提随之失效。
 
@@ -68,7 +68,7 @@
 `GET /v1/uploads/{upload_id}` 是**纯读**：它不再执行解析。任务由 `python -m ingestion.upload_worker`（`--once` / `--watch`）推进，两个启动脚本会自动拉起它。
 
 - `worker.alive`（列表/详情/`/health` 同源）由心跳租约判定，阈值 30 秒（`DATAMIND_UPLOAD_WORKER_ALIVE_SECONDS` 可配）。
-- **无 worker 时任务会停在 `queued`**；旧版前端曾据此提示"后台处理器未运行：任务不会自行推进"。新版文件管理入口尚未接入，目前应从上述 API 检查 worker 状态。
+- **无 worker 时任务会停在 `queued`**：新版「我的文件」页面（`/#/files`）与上述 API 均会据此如实提示「后台处理器未运行：任务不会自行推进」。
 - 优雅退出会释放心跳；崩溃后租约自然过期。
 
 ## 7. 上传的文档**复核通过后可问答**，但索引失败时不可问答

@@ -22,6 +22,10 @@ export interface ChatPayload {
   /** 会话归属：后端把它写进 runs.conversation_id（见 datamind/sessions.py）。
       仅在确有活动会话时下发——不传与传 null 在契约上都等于「不属于任何会话」。 */
   conversation_id?: string
+  /** 多轮上文：**只在非空时下发**。形状与长度上限由 `sql_engine.normalize_history`
+      校验（20 条 / 单条 2000 字符 / 合计 8000 字符），前端按同一套常量裁剪，
+      见 components/chat/history.ts。不传与传 `[]` 在契约上等价。 */
+  history?: { role: 'user' | 'assistant'; content: string }[]
 }
 
 /* ── 模型接入（GET /v1/model/config）────────────────────────────────────────
@@ -101,8 +105,14 @@ export interface SqlResult {
   row_count?: number
   elapsed_ms?: number
   source_id?: string
+  source_snapshot_id?: string
   validator_findings?: string[]
   [key: string]: any
+  /** 语义校验：executed ≠ semantically_verified（弱契约下后者为假）。 */
+  executed?: boolean
+  semantically_verified?: boolean
+  verification_contract?: string
+  verification_reasons?: string[]
 }
 
 /** 引用的来源块（后端 source_blocks 的逐块定位） */
@@ -110,6 +120,8 @@ export interface CitationSourceBlock {
   block_id?: string
   page_no?: number
   bbox?: number[]
+  ocr_confidence?: number | null
+  formula_latex?: string | null
   [key: string]: any
 }
 
@@ -127,6 +139,10 @@ export interface Citation {
   page_no?: number
   section_path?: string[]
   source_blocks?: CitationSourceBlock[]
+  /** 这条证据是否含机器识别文字，**三态**：true=含 OCR/公式识别（未经人工核对）、
+   *  false=有块级身份且无识别痕迹、null/缺失=未知（不得当成「已核对」）。
+   *  服务端 `datamind/rag_engine.py::_ocr_provenance`；渲染见 `chat/citationHonesty.ts`。 */
+  contains_unverified_ocr?: boolean | null
   /** 相对路径：'/v1/documents/{id}/file?...' 与 '/v1/documents/{id}/pages/{n}?...' */
   source_url?: string
   page_url?: string
@@ -258,6 +274,13 @@ export interface FinalResult {
   industrial_result?: IndustrialResult
   /** 跨源核验结果。流式接口与历史接口都会原样带上；当前只做透传，页面尚未渲染。 */
   cross_source_result?: Record<string, any>
+  /** 服务端**实际**交给模型的历史上文轮数（0 = 这次没走向量生成的路径，不等于「用户没问过」）。 */
+  turns_used?: number
+  /** 「需要澄清」的结构化缺项（仅**实时**响应带；回放的结果里没有这四个键）。 */
+  clarification_contract_version?: string
+  clarification_missing_slots?: string[]
+  clarification_candidates?: Record<string, string[]>
+  clarification_slot_questions?: Record<string, string>
 }
 
 export type NodeType =
@@ -311,8 +334,31 @@ export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
-  status?: 'running' | 'done' | 'error'
+  /** stopped = 用户主动停止生成（**不是**失败）；error = 运行失败 */
+  status?: 'running' | 'done' | 'error' | 'stopped'
   thinking?: TraceEvent[]
+  /** 服务端记录的本次运行开始时间（历史回放有，实时结果没有）。 */
+  startedAt?: string
+  /** 本机记录的提问时间（仅当服务端没给时间时用；显示时会标出来源）。 */
+  localAt?: number
+  /**
+   * 逐字生成的**草稿**（仅在服务端发 `answer.delta` 时有值）。
+   * 终态事件一到就清掉、以正文为准——草稿不是答案，见 `chat/answerDraft.ts`。
+   */
+  draft?: string
+  /** 草稿是否因为过长被截断（截断了要在界面上说出来）。 */
+  draftTruncated?: boolean
+  /** 本次请求实际带上的上文消息条数（客户端自己的记录，配合服务端的 turns_used 一起看）。 */
+  historySent?: number
+  /** 服务端这次实际交给模型的上文轮数（`turns_used`）。 */
+  turnsUsed?: number
+  /** RAG 路线：检索+生成耗时（SQL 的耗时在 sqlResult.elapsed_ms 里）。 */
+  ragElapsedMs?: number
+  /** 这次回答要求补充信息（只在实时响应里拿得到，见 chat/clarification.ts）。 */
+  clarification?: import('../components/chat/clarification').ClarificationContract
+  /** 历史会话里按需读取运行过程：读取中 / 读取失败的原因（见 chat/traceRestore.ts） */
+  traceLoading?: boolean
+  traceError?: string
   sqlResult?: SqlResult
   citations?: Citation[]
   /** 工业核验结果：核验表的数据源，渲染在答案正文下方 */
@@ -321,6 +367,10 @@ export interface ChatMessage {
   confidence?: string
   error?: string
   runId?: string
+  /** status==='stopped' 时为 true：用户主动停止生成（模板据此渲染「已停止」说明） */
+  stopped?: boolean
+  /** 只记在用户消息上：那次提问用的模式与限定文件（「重新生成」必须用它重跑） */
+  request?: { question: string; mode: string; documentRefs?: DocumentRef[] } | null
 }
 
 /* ── 会话（服务端实现见 datamind/sessions.py）──────────────────────────────
@@ -1467,6 +1517,11 @@ export interface UploadCreateResult {
   job_id: string
   filename: string
   media_type: string
+  /** 按文件签名**实际**识别出的类型（无签名可读时为 `application/octet-stream`）。
+   *  与 `media_type`（按后缀声明）一起返回，上传当刻就能发现内容与扩展名不符。 */
+  media_type_detected: string | null
+  /** matched / mismatch / no_signature / unreadable / unknown */
+  recognition_state: string
   status: UploadJobStatus
   review_required: true
 }
@@ -1477,7 +1532,14 @@ export interface UploadListItem {
   job_id: string
   document_id: string
   filename: string | null
+  /** **声明**类型：启用插件按后缀声明的那一个（准入由它回答）。 */
   media_type: string | null
+  /** **实际**识别：按文件签名读出来的类型。无签名可读（JSON、纯文本）时为
+   *  `application/octet-stream`；无法读取时为 null。历史记录没有这个字段 = 未知。 */
+  media_type_detected?: string | null
+  /** 声明与识别的关系：matched / mismatch / no_signature / unreadable / unknown。
+   *  历史记录没有这个字段 = 未知，界面绝不猜成 matched。 */
+  recognition_state?: string | null
   provenance: string | null
   /** **队列**状态（不是资产状态） */
   status: UploadJobStatus
@@ -1490,6 +1552,10 @@ export interface UploadListItem {
   index_note: string | null
   /** 建索引失败的原因码（UPLOAD_INDEX_FAILED …）；未失败/未尝试时为 null */
   index_error_code: string | null
+  /** 索引**事实**：pending（当前代次正在建索引）/ embedded / failed / deferred。
+   *  与 `index_state`（可检索性）不是同一件事；`approve` 在 pending 期间一律 409。 */
+  vector_index: string
+  index_cleanup_error_code?: string | null
   block_count: number
   locator_count: number
   unsupported_features: string[]
@@ -1504,6 +1570,17 @@ export interface UploadAnalysis {
   block_types: Record<string, number>
   unsupported_features: string[]
   quality_findings: string[]
+  image_ocr?: {
+    total_regions: number
+    attempted_regions: number
+    recognized_regions: number
+    recognized_blocks: number
+    skipped_regions: number
+    failed_regions: number
+    regions: Array<{ page_no: number; bbox: number[]; status: string; reason: string | null; blocks: number }>
+    regions_truncated?: boolean
+    limits: { max_regions: number; max_regions_per_page?: number; budget_seconds: number; max_pixels: number }
+  }
   [key: string]: unknown
 }
 
@@ -1536,6 +1613,13 @@ export interface UploadDetail extends UploadListItem {
   chunk_count: number
   wave_deadline_seconds: number
   wave_timeouts: number
+  /** 已保存的 PDF 页面解析进度；不表示公式或问答索引已经完成。 */
+  page_checkpoint?: {
+    completed_pages: number
+    total_pages: number
+    state: 'in_progress' | 'complete' | 'unavailable'
+    reused_pages?: number
+  } | null
   locator_stores: { contract_blocks: number; page_shaped: number }
   contract_url: string
   approval: UploadReviewApproval | null
@@ -1884,14 +1968,6 @@ export interface WikiEvidenceRef {
  * `provenance_incomplete`（契约 §6）。`applies=true` 时必须原样渲染理由码与缺失字段，
  * **不得**推测补全，也不得因为它在 Markdown 里就省略。
  */
-export interface WikiProvenanceIncomplete {
-  applies: boolean
-  missing_fields?: string[]
-  reason_code?: string
-  detected_at?: string
-  [key: string]: unknown
-}
-
 export interface WikiProvenanceIncompleteSummary {
   applies: boolean
   missing_fields?: string[]
@@ -1951,11 +2027,6 @@ export interface WikiRevisionSummary {
   body_sha256?: string | null
   created_at?: string | null
   events?: Array<{ event: string; at?: string; actor?: string }>
-  [key: string]: unknown
-}
-
-export interface WikiRevisionListData {
-  revisions: WikiRevisionSummary[]
   [key: string]: unknown
 }
 
@@ -2049,6 +2120,7 @@ export interface WikiEntryListParams {
 
 /** #2 空间图：`limit` 固定 50（后端不接受更大值）；累加上限 100 节点 / 300 关系。 */
 export interface WikiSpaceGraphParams {
+  restore_pages?: number
   layer?: WikiLayer
   q?: string
   type?: string
@@ -2073,10 +2145,3 @@ export interface WikiProvenanceParams {
   cursor?: string | null
   layer?: 'evidence' | 'runs' | 'both'
 }
-
-/** 服务端写好的原因码（`warnings` 数组里的取值），只列读接口会遇到的。 */
-export type WikiWarningCode =
-  | 'AUTHORIZATION_FILTERED'
-  | 'CURSOR_RESET_ON_FILTER_CHANGE'
-  | 'WIKI_GRAPH_LIMIT_REACHED'
-  | string

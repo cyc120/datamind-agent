@@ -15,13 +15,15 @@ import unicodedata
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
+from datamind.cache_paths import model_dir
+
 from .visibility import published_document_sql
 
 
 ROOT = Path(__file__).resolve().parents[1]
 EMBED_MODEL = "BAAI/bge-small-zh-v1.5"
 COLLECTIONS = {"demo_kb", "ohrbench_kb", "industrial_demo"}
-RETRIEVER_VERSION = "hybrid-rrf-v3"
+RETRIEVER_VERSION = "hybrid-rrf-v4-db-scope"
 _EMBED_LOCK = threading.Lock()
 MAX_SELECTED_DOCUMENTS = 8
 MAX_SCOPE_CHUNKS = 5000
@@ -100,7 +102,7 @@ def lexical_ranking(question: str, rows: list[dict]) -> list[tuple[str, float]]:
 @lru_cache(maxsize=1)
 def embedding_model():
     from fastembed import TextEmbedding
-    return TextEmbedding(model_name=EMBED_MODEL, cache_dir=str(ROOT / ".cache/fastembed"), threads=2)
+    return TextEmbedding(model_name=EMBED_MODEL, cache_dir=str(model_dir("fastembed")), threads=2)
 
 
 class KnowledgeRetriever:
@@ -119,8 +121,23 @@ class KnowledgeRetriever:
                            COALESCE((SELECT jsonb_agg(jsonb_build_object('block_id',b.block_id,
                              'page_no',b.page_no,'bbox',b.bbox,'content_hash',b.content_hash,
                              'ocr_confidence',b.ocr_confidence,'formula_latex',b.formula_latex,'parser_version',b.parser_version)
-                             ORDER BY b.reading_order) FROM document_blocks b
-                             WHERE b.document_id=c.document_id AND b.block_id=ANY(c.block_ids)), '[]'::jsonb) AS source_blocks
+                             ORDER BY b.reading_order) FROM (
+                               SELECT old.block_id,old.page_no,old.bbox,old.content_hash,
+                                      COALESCE(old.ocr_confidence, cb.ocr_confidence) AS ocr_confidence,
+                                      COALESCE(old.formula_latex, cb.formula_latex) AS formula_latex,
+                                      old.parser_version,old.reading_order
+                               FROM document_blocks old
+                               LEFT JOIN document_contract_blocks cb ON cb.document_id=old.document_id
+                                   AND cb.block_id=old.block_id
+                               WHERE old.document_id=c.document_id AND old.block_id=ANY(c.block_ids)
+                               UNION ALL
+                               SELECT cb.block_id,cb.page_no,cb.bbox,cb.content_hash,cb.ocr_confidence,
+                                      cb.formula_latex,cb.parser_version,cb.reading_order
+                               FROM document_contract_blocks cb
+                               WHERE cb.document_id=c.document_id AND cb.block_id=ANY(c.block_ids)
+                                 AND NOT EXISTS (SELECT 1 FROM document_blocks old
+                                     WHERE old.document_id=cb.document_id AND old.block_id=cb.block_id)
+                             ) b), '[]'::jsonb) AS source_blocks
                            FROM chunks c JOIN document_assets d USING(document_id)
                            WHERE c.document_version=d.doc_version
                              AND {published.text}
@@ -196,7 +213,7 @@ class KnowledgeRetriever:
         if current != snapshots:
             raise ValueError("DOCUMENT_SELECTION_CHANGED")
 
-    def _dense(self, question: str, collections: list[str]) -> list[tuple[str, float]]:
+    def _dense(self, question: str, collections: list[str], allowed_chunk_ids: list[str]) -> list[tuple[str, float]]:
         from qdrant_client import QdrantClient, models
         with _EMBED_LOCK:
             vector = list(embedding_model().embed([question]))[0].tolist()
@@ -207,7 +224,11 @@ class KnowledgeRetriever:
                 query_filter=models.Filter(must=[
                     models.FieldCondition(key="collection", match=models.MatchAny(any=collections)),
                     models.FieldCondition(key="acl", match=models.MatchValue(value="public")),
-                    models.FieldCondition(key="embedding_model", match=models.MatchValue(value=EMBED_MODEL))
+                    models.FieldCondition(key="embedding_model", match=models.MatchValue(value=EMBED_MODEL)),
+                    # Old vector generations can remain after a failed or superseded
+                    # upload. Filter before top-k, so stale points cannot crowd current
+                    # authorized database rows out of the dense candidate set.
+                    models.FieldCondition(key="chunk_id", match=models.MatchAny(any=allowed_chunk_ids))
                 ])).points
         finally:
             client.close()
@@ -248,7 +269,7 @@ class KnowledgeRetriever:
         dense, warnings = [], []
         if self.mode == "hybrid" and rows:
             try:
-                dense = self._dense(question, collections)
+                dense = self._dense(question, collections, list(row_map))
             except Exception:
                 warnings.append("DENSE_RETRIEVAL_UNAVAILABLE")
         dense = [(key, score) for key, score in dense if key in row_map]

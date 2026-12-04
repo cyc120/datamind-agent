@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SUITE_DIR = ROOT / 'data/evaluation/cad_capability_v1'
 EVAL_SCRIPT = ROOT / 'scripts/eval_cad_capability.py'
-REPORT_PATH = ROOT / 'reports/cad_capability_v1.json'
+REPORT_PATH = ROOT / 'data/evaluation/frozen/cad_dxf_v2/capability_report.json'
 
 LAYERS = ('unit', 'version', 'handle', 'entity', 'layout', 'rejected')
 REQUIRED_ENTITY_TYPES = ('LINE', 'CIRCLE', 'ARC', 'LWPOLYLINE', 'POLYLINE', 'TEXT', 'MTEXT',
@@ -404,8 +404,9 @@ class NonVacuousTests(unittest.TestCase):
 
     def test_the_committed_report_matches_the_current_suite(self):
         self.assertTrue(REPORT_PATH.is_file(),
-                        'reports/cad_capability_v1.json must exist (run the eval script)')
+                        'data/evaluation/frozen/cad_dxf_v2/capability_report.json must exist (run the eval script)')
         report = json.loads(_read(REPORT_PATH))
+        self.assertEqual(report['cases'], self.report['cases'])
         self.assertEqual(report['suite']['labels_sha256'], _manifest()['labels_sha256'])
         self.assertEqual([case['case_id'] for case in report['cases']],
                          [case['case_id'] for case in self.labels['cases']])

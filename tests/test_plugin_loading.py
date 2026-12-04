@@ -525,7 +525,7 @@ class InProcessLoadingTests(unittest.TestCase):
 
         self.assertEqual([record.manifest.name for record in loaded],
                          ['pdf-native', 'ohr-bench-json', 'docx-native', 'pptx-native',
-                          'xlsx-native', 'dxf-native', 'measurement-json'])
+                          'xlsx-native', 'image-native', 'dxf-native', 'measurement-json'])
         self.assertEqual({record.loaded_from for record in loaded}, {'builtin'})
         self.assertTrue(all(record.config is None for record in loaded))
 

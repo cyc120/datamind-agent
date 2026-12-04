@@ -92,6 +92,127 @@ def _truncated(counter, unsupported):
     return False
 
 
+# --------------------------------------------------------------------------------------
+# What an adapter did not read, declared instead of dropped silently
+#
+# Every code below is a statement about **coverage**, not about quality: the part exists in
+# the package and this adapter did not interpret it. They are counted (`CODE:COUNT`, the
+# same shape the CAD reader uses for `CAD_SOURCE_HANDLE_UNAVAILABLE:572`) so an operator can
+# see how much is missing without opening the file, and they make `parse_status` `partial`
+# rather than letting a document with unread parts report a clean `parsed`.
+# --------------------------------------------------------------------------------------
+def _declare(unsupported, code, count=1):
+    """Append one counted coverage gap, once per code."""
+    if count > 0:
+        entry = f'{code}:{count}'
+        if entry not in unsupported:
+            unsupported.append(entry)
+    return unsupported
+
+
+#: Style-name words that mean "heading" in the locales this project's documents come from.
+#: They are a **fallback**: the authoritative signal is the paragraph's (or its style's)
+#: `w:outlineLvl`, which Word writes regardless of the localised style name.
+HEADING_STYLE_WORDS = ('heading', '标题', '標題', '見出し', '제목', 'titre', 'überschrift')
+
+
+def _outline_level(element):
+    """The `w:outlineLvl` under `w:pPr` as a 1-based level, or None.
+
+    OOXML stores outline levels 0-based (`0` is the first heading level); the contract's
+    `heading_level` is 1-based. A value outside 0–8 is not a heading level, so it is ignored
+    rather than clamped into a level Word never wrote.
+    """
+    if element is None:
+        return None
+    from docx.oxml.ns import qn
+    properties = element.find(qn('w:pPr'))
+    outline = None if properties is None else properties.find(qn('w:outlineLvl'))
+    if outline is None:
+        return None
+    try:
+        number = int(outline.get(qn('w:val')))
+    except (TypeError, ValueError):
+        return None
+    return number + 1 if 0 <= number <= 8 else None
+
+
+def _heading_level(paragraph):
+    """The heading level of one paragraph, or None for body text.
+
+    Three sources, in order of authority: the paragraph's own outline level, the outline
+    level of the style it uses, then the style's name. The name check exists for documents
+    whose styles carry no outline level at all, and it accepts the localised names
+    ("标题 1") that plain `startswith('heading')` dropped — a Chinese Word document's
+    headings used to arrive as ordinary paragraphs.
+    """
+    level = _outline_level(paragraph._p)
+    if level is None:
+        level = _outline_level(getattr(paragraph.style, 'element', None))
+    if level is not None:
+        return level
+    name = (getattr(paragraph.style, 'name', '') or '').strip().lower()
+    if any(word in name for word in HEADING_STYLE_WORDS):
+        digits = ''.join(char for char in name if char.isdigit())
+        if digits and 1 <= int(digits) <= 9:
+            return int(digits)
+        return 1
+    return None
+
+
+def _docx_gaps(document):
+    """Coverage gaps of a DOCX package: package parts and body constructs this adapter skips."""
+    from docx.oxml.ns import qn
+    parts = [str(getattr(part, 'partname', '')) for part in document.part.package.parts]
+    counts = {
+        'docx_headers_footers_not_read': sum(
+            1 for name in parts if '/header' in name or '/footer' in name),
+        'docx_notes_not_read': sum(
+            1 for name in parts if '/footnotes' in name or '/endnotes' in name),
+        'docx_comments_not_read': sum(1 for name in parts if '/comments' in name),
+        'docx_images_not_read': sum(1 for name in parts if '/media/' in name),
+        'docx_embedded_objects_not_read': sum(
+            1 for name in parts if '/embeddings/' in name or '/charts/' in name),
+    }
+    body = document.element.body
+    counts['docx_revisions_not_resolved'] = len(
+        [node for node in body.iter() if node.tag in (qn('w:ins'), qn('w:del'))])
+    counts['docx_nested_tables_not_read'] = sum(
+        1 for cell in body.iter(qn('w:tc')) if cell.find(qn('w:tbl')) is not None)
+    unsupported = []
+    for code, count in counts.items():
+        _declare(unsupported, code, count)
+    return unsupported
+
+
+def _docx_table_cells(table):
+    """One table's grid, with each merged span represented once.
+
+    `row.cells` hands back the *same* cell object for every grid position a merge covers, so
+    walking it naively publishes the same value at each covered position — a merge is not a
+    repetition in the source, and a consumer reading `['A', 'A']` cannot tell a merge from two
+    identical cells. The value therefore stays where the merge starts and the positions it
+    covers become `None`; the caller counts those positions and declares them, so the grid is
+    still readable as merged rather than silently rewritten.
+    """
+    # The elements themselves are held in the set, not their `id()`s: a set of ids would let
+    # an earlier cell be collected and its address reused, and the next row's distinct cell
+    # would then be mistaken for a merged continuation of it.
+    seen, rows, covered = set(), [], 0
+    for row in table.rows:
+        values = []
+        for cell in row.cells:
+            marker = cell._tc
+            if marker in seen:
+                values.append(None)
+                covered += 1
+                continue
+            seen.add(marker)
+            values.append(cell.text.strip())
+        rows.append(values)
+    return rows, covered
+
+
 def _docx_body_sequence(document):
     """Return the DOCX body objects in true document order, plus an order-trust flag.
 
@@ -133,7 +254,10 @@ def parse_docx(path, *, document_id, source_version):
     """Extract paragraphs and tables from a DOCX package in document body order."""
     docx = _require('docx', 'python-docx')
     document = docx.Document(str(path))
-    blocks, unsupported, index = [], [], 0
+    blocks, index = [], 0
+    # Coverage gaps are declared first: they are facts about the package, not about how far
+    # the bounded read got.
+    unsupported = _docx_gaps(document)
     sequence, complete = _docx_body_sequence(document)
     if not complete and 'body_order_not_preserved' not in unsupported:
         unsupported.append('body_order_not_preserved')
@@ -145,21 +269,18 @@ def parse_docx(path, *, document_id, source_version):
             text = paragraph.text.strip()
             if not text:
                 continue
-            style = (getattr(paragraph.style, 'name', '') or '')
-            heading = style.lower().startswith('heading')
-            level = None
-            if heading:
-                digits = ''.join(char for char in style if char.isdigit())
-                level = int(digits) if digits else 1
-            blocks.append(_block(document_id, source_version, 'title' if heading else 'paragraph',
+            level = _heading_level(paragraph)
+            blocks.append(_block(document_id, source_version, 'title' if level else 'paragraph',
                                  text, {'locator_kind': 'office_object', 'document_id': document_id,
                                         'source_version': source_version, 'part': 'word/document.xml',
                                         'paragraph': position}, index=index, heading_level=level))
             index += 1
         else:
             table = item
-            cells = [[cell.text.strip() for cell in row.cells] for row in table.rows]
-            text = '\n'.join(' | '.join(row) for row in cells)
+            cells, covered = _docx_table_cells(table)
+            _declare(unsupported, 'docx_merged_cells_flattened', covered)
+            text = '\n'.join(' | '.join('' if value is None else value for value in row)
+                             for row in cells)
             if not text.strip():
                 continue
             blocks.append(_block(document_id, source_version, 'table', text,
@@ -172,11 +293,52 @@ def parse_docx(path, *, document_id, source_version):
                    unsupported=unsupported, source_name=Path(path).name)
 
 
+def _pptx_gaps(presentation):
+    """Coverage gaps of a PPTX package: parts of a slide this adapter does not read.
+
+    A slide is not only its text frames. Notes, tables, charts, SmartArt, pictures and the
+    text inside grouped shapes are all skipped by the walker below, and each of them is
+    counted here so a deck with a chart in it cannot report a clean `parsed`.
+    """
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from pptx.oxml.ns import qn
+    counts = {'pptx_notes_not_read': 0, 'pptx_tables_not_read': 0, 'pptx_charts_not_read': 0,
+              'pptx_diagrams_not_read': 0, 'pptx_images_not_read': 0,
+              'pptx_group_shapes_not_read': 0}
+    for slide in presentation.slides:
+        if getattr(slide, 'has_notes_slide', False):
+            counts['pptx_notes_not_read'] += 1
+        pending = list(slide.shapes)
+        while pending:
+            shape = pending.pop()
+            shape_type = getattr(shape, 'shape_type', None)
+            if shape_type == MSO_SHAPE_TYPE.GROUP:
+                counts['pptx_group_shapes_not_read'] += 1
+                pending.extend(shape.shapes)
+                continue
+            if getattr(shape, 'has_table', False):
+                counts['pptx_tables_not_read'] += 1
+            if getattr(shape, 'has_chart', False):
+                counts['pptx_charts_not_read'] += 1
+            if shape_type == MSO_SHAPE_TYPE.PICTURE:
+                counts['pptx_images_not_read'] += 1
+            element = getattr(shape, '_element', None)
+            if (shape_type is None and element is not None
+                    and element.find('.//' + qn('a:graphicData')) is not None):
+                # A graphic frame python-pptx cannot classify: SmartArt or an embedded object.
+                counts['pptx_diagrams_not_read'] += 1
+    unsupported = []
+    for code, count in counts.items():
+        _declare(unsupported, code, count)
+    return unsupported
+
+
 def parse_pptx(path, *, document_id, source_version):
     """Extract text frames from a PPTX package, slide by slide."""
     pptx = _require('pptx', 'python-pptx')
     presentation = pptx.Presentation(str(path))
-    blocks, unsupported, index = [], [], 0
+    blocks, index = [], 0
+    unsupported = _pptx_gaps(presentation)
     for slide_no, slide in enumerate(presentation.slides, start=1):
         title_shape = slide.shapes.title
         for shape_no, shape in enumerate(slide.shapes):
@@ -200,14 +362,16 @@ def parse_pptx(path, *, document_id, source_version):
                    unsupported=unsupported, source_name=Path(path).name)
 
 
-def _formula_without_cached_value(formula_row, cached_row):
-    """True when a cell holds a formula but no computed value was stored alongside it.
+def _formula_counts(formula_row, cached_row):
+    """(formulas with no cached value, formulas whose text is dropped for its value).
 
-    openpyxl only exposes the formula under ``data_only=False`` and the cached result under
-    ``data_only=True``, so both passes are needed to see "a formula lives here" and "but
-    nothing was computed for it". A file written by openpyxl (never recalculated by Excel)
-    is exactly this shape, and dropping the cell would report an incomplete read as complete.
+    `openpyxl` only exposes the formula under ``data_only=False`` and the cached result under
+    ``data_only=True``, so both passes are needed to see "a formula lives here" and "what was
+    computed for it". The second count matters for honesty in the other direction: when a
+    cached value exists this adapter publishes the value and **not** the formula text, which
+    is a real omission a consumer should be able to see.
     """
+    missing = published = 0
     for position, cell in enumerate(formula_row):
         value = getattr(cell, 'value', None)
         is_formula = getattr(cell, 'data_type', None) == 'f' or (
@@ -216,8 +380,46 @@ def _formula_without_cached_value(formula_row, cached_row):
             continue
         cached = cached_row[position] if position < len(cached_row) else None
         if cached is None:
-            return True
-    return False
+            missing += 1
+        else:
+            published += 1
+    return missing, published
+
+
+def _formula_without_cached_value(formula_row, cached_row):
+    """True when a cell holds a formula but no computed value was stored alongside it.
+
+    Kept as the narrow predicate the existing callers and tests use; `_formula_counts`
+    answers both directions at once.
+    """
+    return _formula_counts(formula_row, cached_row)[0] > 0
+
+
+def _xlsx_gaps(path, workbook):
+    """Coverage gaps of a workbook that the read-only pass cannot see.
+
+    Merged ranges are counted from the sheet XML because `openpyxl`'s read-only worksheets
+    do not expose `merged_cells` at all — reading the member directly is what makes the gap
+    visible without loading a second, non-streaming workbook.
+    """
+    import re
+    import zipfile
+    merges = 0
+    try:
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if name.startswith('xl/worksheets/') and name.endswith('.xml'):
+                    # The element boundary matters: a bare `b'<mergeCell'` count also matches
+                    # the `<mergeCells count="...">` container and would double every sheet.
+                    merges += len(re.findall(rb'<mergeCell[\s/>]', archive.read(name)))
+    except (OSError, zipfile.BadZipFile):
+        merges = 0
+    hidden = sum(1 for sheet in workbook.worksheets
+                 if getattr(sheet, 'sheet_state', 'visible') != 'visible')
+    unsupported = []
+    _declare(unsupported, 'xlsx_merged_cells_not_read', merges)
+    _declare(unsupported, 'xlsx_hidden_sheets_not_distinguished', hidden)
+    return unsupported
 
 
 def parse_xlsx(path, *, document_id, source_version, max_rows_per_sheet=500):
@@ -229,7 +431,8 @@ def parse_xlsx(path, *, document_id, source_version, max_rows_per_sheet=500):
     openpyxl = _require('openpyxl', 'openpyxl')
     workbook = openpyxl.load_workbook(str(path), data_only=True, read_only=True)
     formulas = openpyxl.load_workbook(str(path), data_only=False, read_only=True)
-    blocks, unsupported, index = [], [], 0
+    blocks, index = [], 0
+    unsupported = _xlsx_gaps(path, workbook)
     try:
         for sheet, formula_sheet in zip(workbook.worksheets, formulas.worksheets):
             value_rows = sheet.iter_rows(values_only=True)
@@ -242,9 +445,12 @@ def parse_xlsx(path, *, document_id, source_version, max_rows_per_sheet=500):
                     if 'sheet_row_limit_reached' not in unsupported:
                         unsupported.append('sheet_row_limit_reached')
                     break
-                if _formula_without_cached_value(formula_row, row):
-                    if 'formula_without_cached_value' not in unsupported:
-                        unsupported.append('formula_without_cached_value')
+                missing, published = _formula_counts(formula_row, row)
+                if missing and 'formula_without_cached_value' not in unsupported:
+                    unsupported.append('formula_without_cached_value')
+                # A cached value is published *instead of* the formula text; that omission is
+                # counted so a sheet full of formulas cannot report a clean read.
+                _declare(unsupported, 'xlsx_formula_text_not_published', published)
                 values = ['' if value is None else str(value) for value in row]
                 if not any(value.strip() for value in values):
                     continue

@@ -1,117 +1,145 @@
-"""Detach the local API (and the queue workers) from an agent/terminal session.
-
-`GET /v1/uploads/{upload_id}` is a pure read since review 5.1: it reports the queue but no
-longer drives it. A deployment that starts only the API therefore leaves every upload at
-`queued` forever, so the background start launches the standalone worker too and records its
-pid in `.cache/api/upload_worker.pid`. Logs stay in the workspace.
-
-`POST /v1/wiki/builds` has the same shape for a different queue: §5.9 of `docs/WIKI_API.md`
-says the request only records a `queued` task, so a deployment that starts no wiki worker
-leaves every build at `queued` and `GET /v1/wiki/builds/{id}` never reaches a terminal state.
-The wiki worker is started the same way and recorded in `.cache/api/wiki_build_worker.pid`.
-"""
+"""Start the local API and its workers, optionally supervising them in the foreground."""
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
 import urllib.request
 
+import portalocker
+
 ROOT = Path(__file__).resolve().parents[1]
-UPLOAD_WORKER_ARGV = ('-m', 'ingestion.upload_worker', '--watch')
-WIKI_WORKER_ARGV = ('scripts/wiki_build_worker.py', '--watch')
 
 
-def ready():
+def ready(host):
+    address = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
+    if ':' in address:
+        address = f'[{address}]'
     try:
-        with urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=1) as response:
-            return json.load(response).get('agent')=='sql+rag'
-    except (OSError,ValueError):return False
+        local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with local.open(f'http://{address}:8000/health', timeout=1) as response:
+            return json.load(response).get('agent') in ('sql-only', 'sql+rag')
+    except (OSError, ValueError):
+        return False
 
 
-def live_pid(path):
-    """The pid in `path` when that process still exists, else None (stale pid file)."""
+def live_worker(path, module):
     try:
-        pid=int(path.read_text().strip())
-        os.kill(pid,0)
-    except (OSError,ValueError):return None
-    return pid
+        pid = int(path.read_text().strip())
+        if pid <= 0:
+            return False
+        if os.name == 'nt':
+            command = ['powershell', '-NoProfile', '-Command',
+                       f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine']
+        else:
+            command = ['ps', '-p', str(pid), '-o', 'command=']
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        return result.returncode == 0 and module in result.stdout
+    except (OSError, ValueError):
+        return False
 
 
-def start_upload_worker(directory):
-    """Start the detached queue worker unless a live one already owns the pid file."""
-    pid_file=directory/'upload_worker.pid'
-    pid=live_pid(pid_file)
-    if pid:
-        print(f'上传队列 worker 已在运行，PID {pid}')
-        return pid
-    with (directory/'upload_worker.log').open('ab') as log:
-        process=subprocess.Popen([sys.executable,*UPLOAD_WORKER_ARGV],cwd=ROOT,
-            stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-    pid_file.write_text(str(process.pid)+'\n')
-    for _ in range(20):
-        if process.poll() is not None:
-            raise RuntimeError('上传队列 worker 启动失败；查看 .cache/api/upload_worker.log')
-        time.sleep(.05)
-    print(f'上传队列 worker 后台运行，PID {process.pid}（日志 .cache/api/upload_worker.log）')
-    return process.pid
+def spawn(directory, name, args, owned):
+    options = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} if os.name == 'nt'
+               else {'start_new_session': True})
+    with (directory / f'{name}.log').open('ab') as log:
+        child = subprocess.Popen([sys.executable, *args], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT, **options)
+    owned[name] = child
+    (directory / f'{name}.pid').write_text(str(child.pid))
+    print(f'{name} PID {child.pid}，日志 {directory / (name + ".log")}', flush=True)
+    return child
 
 
-def start_wiki_build_worker(directory):
-    """Start the detached wiki build worker unless a live one already owns the pid file.
+def ensure_services(directory, args, owned):
+    if not ready(args.host):
+        api = spawn(directory, 'server', ['-m', 'uvicorn', 'datamind.api:app', '--host',
+                    args.host, '--port', '8000', '--no-proxy-headers'], owned)
+        for _ in range(120):
+            if api.poll() is not None:
+                raise RuntimeError('API 启动失败，请查看 server.log')
+            if ready(args.host):
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError('API 就绪超时，请查看 server.log')
 
-    Same contract as `start_upload_worker`: pid file in `.cache/api/`, log next to it, and a
-    liveness check so a worker that dies immediately is reported instead of silently recorded.
-    """
-    pid_file=directory/'wiki_build_worker.pid'
-    pid=live_pid(pid_file)
-    if pid:
-        print(f'Wiki 整理 worker 已在运行，PID {pid}')
-        return pid
-    with (directory/'wiki_build_worker.log').open('ab') as log:
-        process=subprocess.Popen([sys.executable,*WIKI_WORKER_ARGV],cwd=ROOT,
-            stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-    pid_file.write_text(str(process.pid)+'\n')
-    for _ in range(20):
-        if process.poll() is not None:
-            raise RuntimeError('Wiki 整理 worker 启动失败；查看 .cache/api/wiki_build_worker.log')
-        time.sleep(.05)
-    print(f'Wiki 整理 worker 后台运行，PID {process.pid}'
-          '（日志 .cache/api/wiki_build_worker.log）')
-    return process.pid
-
-
-def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--no-upload-worker',action='store_true',
-                        help='不启动上传队列 worker（SQL-only 部署没有上传管道）')
-    parser.add_argument('--no-wiki-worker',action='store_true',
-                        help='不启动 Wiki 整理 worker（没有 Wiki 表/证据的部署）')
-    parser.add_argument('--host',default='127.0.0.1',
-                        help='绑定地址；默认仅回环。分享给他人访问时传 0.0.0.0')
-    args=parser.parse_args(argv)
-    directory=ROOT/'.cache/api';directory.mkdir(parents=True,exist_ok=True)
+    workers = {}
     if not args.no_upload_worker:
-        # First, so an already-running API is healed too: without a worker the queue stalls.
-        start_upload_worker(directory)
+        workers['upload_worker'] = ['-m', 'ingestion.upload_worker', '--watch', '--interval',
+                                    os.getenv('DATAMIND_UPLOAD_WORKER_INTERVAL', '2')]
     if not args.no_wiki_worker:
-        # Same reasoning for wiki builds: `POST /v1/wiki/builds` only enqueues (WIKI_API.md 5.9),
-        # so without this worker every task stays `queued` forever.
-        start_wiki_build_worker(directory)
-    if ready():
-        print('DataMind Agent 已运行：http://127.0.0.1:8000/');return
-    with (directory/'server.log').open('ab') as log:
-        process=subprocess.Popen([sys.executable,'-m','uvicorn','datamind.api:app','--host',args.host,'--port','8000','--no-proxy-headers'],
-            cwd=ROOT,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-    (directory/'server.pid').write_text(str(process.pid)+'\n')
-    for _ in range(20):
-        if process.poll() is not None:raise RuntimeError('API 启动失败；查看 .cache/api/server.log')
-        if ready():
-            print(f'DataMind Agent 后台运行，PID {process.pid}：http://127.0.0.1:8000/');return
-        time.sleep(.25)
-    raise RuntimeError('API 未在 5 秒内就绪；查看 .cache/api/server.log')
+        try:
+            loopback = ipaddress.ip_address(args.host).is_loopback
+        except ValueError:
+            loopback = args.host == 'localhost'
+        demo = loopback and not os.getenv('DATAMIND_WIKI_WORKER_SESSION')
+        workers['wiki_build_worker'] = ['scripts/wiki_build_worker.py', '--watch',
+                                        '--demo-identity' if demo else '--no-demo-identity',
+                                        '--interval', os.getenv('DATAMIND_WIKI_WORKER_INTERVAL', '2')]
+    for name, argv in workers.items():
+        module = argv[1] if argv[0] == '-m' else argv[0]
+        if not live_worker(directory / f'{name}.pid', module):
+            spawn(directory, name, argv, owned)
+    if owned:
+        time.sleep(1)
+    for name, child in owned.items():
+        if child.poll() is not None:
+            raise RuntimeError(f'{name} 退出，请查看 {name}.log')
 
 
-if __name__=='__main__':main()
+def stop_owned(directory, owned):
+    for name, child in owned.items():
+        if child.poll() is None:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(child.pid), '/T', '/F'], capture_output=True)
+            else:
+                child.terminate()
+        try:
+            child.wait(timeout=65)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        path = directory / f'{name}.pid'
+        if path.exists() and path.read_text().strip() == str(child.pid):
+            path.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--foreground', action='store_true')
+    parser.add_argument('--no-upload-worker', action='store_true')
+    parser.add_argument('--no-wiki-worker', action='store_true')
+    parser.add_argument('--host', default='127.0.0.1')
+    args = parser.parse_args()
+    directory = ROOT / '.cache/api'
+    directory.mkdir(parents=True, exist_ok=True)
+    owned = {}
+
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        with portalocker.Lock(str(directory/'startup.lock'), timeout=45):
+            ensure_services(directory, args, owned)
+        print('DataMind Agent 已就绪 http://127.0.0.1:8000/', flush=True)
+        if args.foreground:
+            while owned:
+                for name, child in owned.items():
+                    if child.poll() is not None:
+                        raise RuntimeError(f'{name} 已退出，请查看 {name}.log')
+                time.sleep(.5)
+    except KeyboardInterrupt:
+        stop_owned(directory, owned)
+    except BaseException:
+        stop_owned(directory, owned)
+        raise
+
+
+if __name__ == '__main__':
+    main()

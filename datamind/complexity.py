@@ -422,13 +422,6 @@ def observe_ohr_record(record: dict) -> dict:
     }
 
 
-def assess_pdf(path: str | Path, **kwargs) -> dict:
-    """摄取入口可调用的纯函数：观测 + 评分 + 策略。不写库、不改块、默认不改变既有解析行为。"""
-    observation = observe_pdf(path, **kwargs)
-    result = score(observation)
-    return {"observation": observation, "complexity": result, "policy": policy_for(result, observation)}
-
-
 def assess_ohr_record(record: dict) -> dict:
     observation = observe_ohr_record(record)
     result = score(observation)

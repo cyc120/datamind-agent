@@ -116,41 +116,42 @@ function viewBBox(viewId: string): string {
 
 <style scoped>
 .cad-section {
-  margin: 0 0 22px;
-  padding: 14px 16px;
+  margin: 0 0 20px;
+  padding: 16px 20px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
 .cad-sec-title {
   margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
   display: flex;
   align-items: baseline;
   gap: 10px;
 }
-/* 节标题旁的计数标签：蓝底白字加粗椭圆（原来是灰字描边） */
 .cad-sec-tag {
-  font-size: 13px;
-  font-weight: 600;
-  color: #ffffff;
-  border: 1px solid transparent;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: var(--color-accent);
-  padding: 2px 9px;
+  background: var(--color-surface-subtle);
+  padding: 1px 9px;
 }
 .cad-hint {
   margin: 0 0 8px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .cad-hint code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-subtle);
   border-radius: 5px;
   padding: 1px 5px;
 }
@@ -162,16 +163,16 @@ function viewBBox(viewId: string): string {
   flex-wrap: wrap;
   gap: 12px;
   font-size: 13.5px;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .cad-views code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   color: var(--color-text);
 }
 .cad-tablewrap {
   overflow-x: auto;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 10px;
 }
 .cad-table {
   border-collapse: collapse;
@@ -190,35 +191,38 @@ function viewBBox(viewId: string): string {
 .cad-table th {
   color: var(--color-muted);
   font-weight: 500;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
 }
 .cad-table tr:last-child td {
   border-bottom: 0;
 }
 .cad-table code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
   color: var(--color-text);
 }
 .cad-geo {
   white-space: normal;
 }
-/* 「加载更多」：与其它按钮统一成蓝底白字加粗椭圆（原来是白底细描边） */
+/* 「加载更多」属分页次级动作：采用白底细描边按钮 */
 .cad-more {
   display: block;
   margin: 12px auto 0;
   font: inherit;
   font-size: 14px;
-  font-weight: 600;
-  padding: 7px 18px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  font-weight: 500;
+  padding: 6px 18px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .cad-more:hover {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 </style>

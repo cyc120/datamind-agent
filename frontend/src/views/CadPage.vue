@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import SideNav from '../components/SideNav.vue'
-import AnimatedList from '../components/bits/AnimatedList/AnimatedList.vue'
+
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 import {
   drawingEntities,
   drawingFeatures,
@@ -496,7 +497,7 @@ onMounted(async () => {
 
 <template>
   <div class="mainpage">
-    <SideNav @new-chat="backToChat" />
+    <SideNav v-if="!embedded" @new-chat="backToChat" />
 
     <div class="center">
       <header class="topbar">
@@ -516,40 +517,42 @@ onMounted(async () => {
         <div class="cad-ident" data-testid="cad-identity">
           <template v-if="!identityLoaded">正在读取当前身份…</template>
           <template v-else-if="anonymous">
-            <p><b>当前是匿名访问</b>：图纸功能不对未登录用户开放，下面每一项读取都会被服务端拒绝。</p>
-            <ul class="cad-note">
-              <li>请先登录再回来。</li>
-              <li class="is-tech">被拒时服务端返回 <code>LOGIN_REQUIRED</code>（HTTP 401）。</li>
-            </ul>
+            <span class="cad-id-chip tone-bad">匿名访问</span>
+            <span class="cad-id-hint">
+              图纸功能不对未登录用户开放：下面每一项读取都会被服务端以
+              <code>LOGIN_REQUIRED</code>（HTTP 401）拒绝，请先登录再回来。
+            </span>
           </template>
           <template v-else-if="identity?.user">
-            <p>当前身份：{{ identity.user.display_name }}（角色 {{ rolesText || '—' }}）。</p>
-            <ul class="cad-note">
-              <li>登记图纸版本：需要 <b>ADMIN</b>（管理员）角色。</li>
-              <li>关联复核：需要 <b>REVIEWER</b>（复核员）角色。</li>
-              <li class="is-tech">
-                ADMIN 可以通过所有角色门；APPROVER 在这个复核接口会被 403
-                <code>PERMISSION_DENIED</code> 拒绝。
-              </li>
-            </ul>
+            <span class="cad-id-name">{{ identity.user.display_name }}</span>
+            <span class="cad-id-role" :title="`角色：${rolesText || '—'}`">{{ rolesText || '—' }}</span>
+            <span class="cad-id-hint">
+              登记图纸版本需 <b>ADMIN</b>；关联复核需 <b>REVIEWER</b>。
+              ADMIN 通过所有角色门；APPROVER 在这个复核接口会被 403
+              <code>PERMISSION_DENIED</code> 拒绝。
+            </span>
           </template>
           <template v-else>没有读到当前身份：下面按钮可能被服务端拒绝，页面会照实报错。</template>
         </div>
         <CadErrorNote :error="identityError" testid="cad-identity-error" />
 
-        <!-- 诚实声明：本页所有结论的边界，放在最显眼处。
-             原来是「圆角 + 浅橙底 + 描边」的卡片，与权威页那两块一起改成
-             无框 + 左侧细线，并逐条淡入（与权威页「失败即关闭」那块同一处理）。 -->
-        <AnimatedList tag="section" class="cad-declare" data-testid="cad-honesty">
-          <p>登记不代表审批或生产质量结论。</p>
-          <p>复核只确认标注对应哪个候选圆；原文、单位和几何保持不变，不代表图纸审批或生产合格。</p>
-          <p>
-            页面上所有 provenance（来源）都标着「（登记声明）」：它只是登记时的自述，服务端不验证真实性。
-          </p>
-          <p>
-            门槛冲突（例如 <code>CAD_GEOMETRY_ANNOTATION_CONFLICT</code>）来自原文本身，复核或审批都消除不了。
-          </p>
-        </AnimatedList>
+        <!-- 诚实声明：四条**规则**常驻会把第一屏正文全占掉，所以收进折叠区；
+             summary 上保留结论性的那一句（登记与复核各自的边界），展开区内四条一条不少。 -->
+        <details class="cad-declare" data-testid="cad-honesty">
+          <summary class="cad-declare-summary">
+            登记不代表审批或生产质量结论；复核只确认标注对应哪个候选圆，原文、单位和几何保持不变。
+          </summary>
+          <div class="cad-declare-body">
+            <p>登记不代表审批或生产质量结论。</p>
+            <p>复核只确认标注对应哪个候选圆；原文、单位和几何保持不变，不代表图纸审批或生产合格。</p>
+            <p>
+              页面上所有 provenance（来源）都标着「（登记声明）」：它只是登记时的自述，服务端不验证真实性。
+            </p>
+            <p>
+              门槛冲突（例如 <code>CAD_GEOMETRY_ANNOTATION_CONFLICT</code>）来自原文本身，复核或审批都消除不了。
+            </p>
+          </div>
+        </details>
 
         <CadErrorNote :error="conflictNotice" testid="cad-conflict" />
         <p v-if="conflictNotice" class="cad-conflict-note" data-testid="cad-conflict-note">{{ CONFLICT_NOTE }}</p>
@@ -637,37 +640,45 @@ onMounted(async () => {
           </p>
 
           <div v-if="loadedVersion" class="cad-vinfo" data-testid="cad-version-info">
-            <p>
-              正在读：<b>{{ versionLabel }}</b>
-              · title {{ loadedVersion.title || '—' }}
+            <p class="cad-vinfo-head">
+              正在读 <b>{{ versionLabel }}</b>
+              · {{ loadedVersion.title || '（无标题）' }}
               · 登记人 {{ loadedVersion.registrar_label || '—' }}
               · {{ stamp(loadedVersion.created_at) }}
             </p>
-            <p>
-              来源快照：format <code>{{ detail?.source?.format ?? '—' }}</code>
-              · parser <code>{{ loadedVersion.parser_version }}</code>
-              · INSUNITS <code>{{ orDash(detail?.source?.insunits) }}</code>
-              → unit <code>{{ detail?.source?.unit ?? '—' }}</code>
-              · layout <code>{{ detail?.source?.layout ?? '—' }}</code>
-              · 坐标系 <code>{{ detail?.source?.coordinate_system ?? '—' }}</code>
-              · {{ provenanceText(loadedVersion.provenance) }}
-            </p>
-            <p class="cad-hint">
+            <div class="cad-kv">
+              <p class="cad-kv-row">
+                <span class="cad-kv-k">来源快照</span>
+                <span class="cad-kv-v">
+                  format <code>{{ detail?.source?.format ?? '—' }}</code>
+                  · parser <code>{{ loadedVersion.parser_version }}</code>
+                  · INSUNITS <code>{{ orDash(detail?.source?.insunits) }}</code>
+                  → unit <code>{{ detail?.source?.unit ?? '—' }}</code>
+                  · layout <code>{{ detail?.source?.layout ?? '—' }}</code>
+                  · 坐标系 <code>{{ detail?.source?.coordinate_system ?? '—' }}</code>
+                  · {{ provenanceText(loadedVersion.provenance) }}
+                </span>
+              </p>
+              <p v-if="detail" class="cad-kv-row">
+                <span class="cad-kv-k">业务身份</span>
+                <span class="cad-kv-v">
+                  drawing_id <code>{{ detail.identity?.drawing_id?.value ?? '—' }}</code>
+                  / drawing_revision <code>{{ detail.identity?.drawing_revision?.value ?? '—' }}</code>
+                  / part_id <code>{{ detail.identity?.part_id?.value ?? '—' }}</code>
+                </span>
+              </p>
+              <p class="cad-kv-row">
+                <span class="cad-kv-k">版本指纹</span>
+                <span class="cad-kv-v">
+                  source <code>{{ shortHash(loadedVersion.source_sha256, 16) }}</code>
+                  · bundle <code>{{ shortHash(loadedVersion.bundle_sha256, 16) }}</code>
+                </span>
+              </p>
+            </div>
+            <p class="cad-vinfo-note">
               单位只认 DXF 的 INSUNITS 设置，不是从几何或文件名猜的；画不出来或单位缺失时会照实报 unknown。
-            </p>
-            <p v-if="detail" class="cad-hint">
-              业务身份：
-              drawing_id <code>{{ detail.identity?.drawing_id?.value ?? '—' }}</code>
-              / drawing_revision <code>{{ detail.identity?.drawing_revision?.value ?? '—' }}</code>
-              / part_id <code>{{ detail.identity?.part_id?.value ?? '—' }}</code>。
               图纸版次<b>不等于</b>工艺版次，本页不做推测性对应。
-            </p>
-            <p class="cad-hint">
-              版本指纹：source <code>{{ shortHash(loadedVersion.source_sha256, 16) }}</code>
-              · bundle <code>{{ shortHash(loadedVersion.bundle_sha256, 16) }}</code>
-            </p>
-            <p class="cad-hint">
-              提交复核时服务端会拿这组指纹做一次 CAS（比较后交换）校验：任何一项过期就拒收。
+              提交复核时服务端会拿上面这组指纹做一次 CAS（比较后交换）校验：任何一项过期就拒收。
             </p>
           </div>
           <CadErrorNote :error="detailError" testid="cad-detail-error" />
@@ -755,11 +766,14 @@ onMounted(async () => {
           @submit="submitRegistration"
         />
 
-        <ul class="cad-note cad-foot">
-          <li>「机器提取」与「人工关联复核」是两份独立数据，不能互相替代。</li>
-          <li>人工复核记录只进 association_reviews 与 review_gate 两份数据。</li>
-          <li>复核不会改写 features[].association_status，也不会让原文、单位或几何发生变化。</li>
-        </ul>
+        <details class="cad-foot-wrap">
+          <summary>数据边界</summary>
+          <ul class="cad-note cad-foot">
+            <li>「机器提取」与「人工关联复核」是两份独立数据，不能互相替代。</li>
+            <li>人工复核记录只进 association_reviews 与 review_gate 两份数据。</li>
+            <li>复核不会改写 features[].association_status，也不会让原文、单位或几何发生变化。</li>
+          </ul>
+        </details>
       </div>
     </div>
   </div>
@@ -781,48 +795,55 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 侧栏收缩会改变主区宽度：本页分栏按内容宽度判断。 */
+  container: cad-page / inline-size;
 }
 .topbar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 14px 28px;
+  min-height: var(--topbar-h);
+  padding: 0 var(--page-pad-x);
   border-bottom: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
 }
 .tb-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
-  flex-wrap: wrap;
 }
-/* 标题与「模型接入」页一致：蓝色、15px、600（原来是 16px 灰黑，属离群值） */
+/* 板块标题是深色主信息；顶栏刷新退回中性白底描边，蓝色只留给主操作与链接。 */
 .tb-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .tb-note {
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
-/* 顶栏按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .tb-action {
   margin-left: auto;
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .tb-action:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .tb-action:disabled {
   opacity: 0.6;
@@ -832,41 +853,60 @@ onMounted(async () => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  /* 顶部与底部留白放大：原来 18/40，模块之间又都只有 20 出头的下边距，
-     整页读起来挤成一团。 */
-  padding: 34px 28px 56px;
-  max-width: 1180px;
   width: 100%;
+  max-width: var(--content-max-data);
+  margin-inline: auto;
+  padding: 20px var(--page-pad-x) 40px;
   box-sizing: border-box;
 }
-/* 身份区：去掉「圆角 + 浅底 + 描边」的卡片框，改成左侧一条 2px 蓝细线分组。
-   与权威页的两块说明同一套处理（用户反馈"框框太丑、AI 味重"）。 */
+/* 身份条：一行放完（姓名 + 角色 + 权限提示），不再是一个框加三条 bullet。 */
 .cad-ident {
-  margin: 0 0 38px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid var(--color-accent);
-  border-radius: 0;
-  background: none;
-  font-size: 14px;
-  line-height: 1.75;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  line-height: 1.6;
   color: var(--color-body);
 }
+.cad-id-name {
+  font-weight: 600;
+  color: var(--color-text);
+}
+.cad-id-role {
+  font-size: 13.5px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+.cad-id-chip {
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
+}
+.cad-id-chip.tone-bad {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.cad-id-hint {
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
 .cad-ident code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: rgba(15, 23, 42, 0.06);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
 }
-.cad-ident > p {
-  margin: 0;
-}
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 .gov-note / .fields-note 同一套写法）。
-   原来是整段连排，用户反馈"读不懂、不知道从哪看起"。
-   类名统一 cad- 前缀：Tailwind v4 会生成同名工具类，撞上会出现"只声明了部分属性"的怪象。 */
+/* 说明文字按条列出：每行一条、前面一个中性灰点（蓝点会和操作抢强调色）。 */
 .cad-note {
-  margin: 6px 0 8px;
+  margin: 6px 0 10px;
   padding: 0;
   max-width: 1000px;
   list-style: none;
@@ -874,8 +914,8 @@ onMounted(async () => {
   flex-direction: column;
   gap: 5px;
   font-size: 13.5px;
-  line-height: 1.75;
-  color: var(--color-text);
+  line-height: 1.7;
+  color: var(--color-body);
 }
 .cad-note > li {
   position: relative;
@@ -886,98 +926,122 @@ onMounted(async () => {
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .cad-note b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 /* 技术细节（错误码、字段名）压小一档，别和主说明抢注意力 */
 .cad-note .is-tech {
-  font-size: 12.5px;
-  color: var(--color-body);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
 .cad-note code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
 }
-/* 诚实声明：同样去框，改成左侧 2px 橙细线；正文回到黑色（原来整块文字都是深橙，
-   读起来像警告横幅）。橙色只留在这条线上，语义还在、但不刺眼。
-   这个块外面包了 Vue Bits 的 AnimatedList，四条声明逐条淡入。 */
+/* 诚实声明：默认收起的原生 details；summary 上常驻结论性的一句，
+   展开区内四条声明一条不少（登记边界 / 复核边界 / provenance 自述 / 门槛冲突来源）。 */
 .cad-declare {
-  margin: 0 0 42px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  margin: 0 0 22px;
+}
+.cad-declare-summary {
+  padding: 9px 12px;
   font-size: 13.5px;
-  line-height: 1.8;
-  color: var(--color-text);
+  line-height: 1.65;
+  color: var(--color-body);
+  cursor: pointer;
+  list-style: none;
+}
+.cad-declare-summary::-webkit-details-marker {
+  display: none;
+}
+.cad-declare-summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.cad-declare[open] .cad-declare-summary::before {
+  content: '▾ ';
+}
+.cad-declare-summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.cad-declare-body {
+  padding: 10px 14px 4px;
+  border-top: 1px solid var(--color-line);
 }
 .cad-declare p {
-  margin: 0 0 5px;
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--color-body);
 }
 .cad-declare p:last-child {
   margin-bottom: 0;
 }
 .cad-declare code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
 }
 .cad-conflict-note {
   margin: 0 0 14px;
   font-size: 13.5px;
-  line-height: 1.75;
-  color: var(--color-text);
+  line-height: 1.7;
+  color: var(--color-body);
 }
 .cad-section {
-  /* 模块之间间距放大：原来 22px，区块又都带边框，挤在一起分不清边界。 */
-  margin: 0 0 38px;
-  padding: 14px 16px;
+  margin: 0 0 20px;
+  padding: 16px 20px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
 .cad-sec-title {
   margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-/* 节标题旁的计数标签：统一蓝底白字加粗椭圆（原来是灰字描边） */
+  color: var(--color-text);
+  letter-spacing: -0.01em;
+}/* 节标题旁的计数标签：中性胶囊（它只是计数，不是操作）。 */
 .cad-sec-tag {
-  font-size: 13px;
-  font-weight: 600;
-  color: #ffffff;
-  border: 1px solid transparent;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: var(--color-accent);
-  padding: 2px 9px;
+  background: var(--color-surface-subtle);
+  padding: 1px 9px;
 }
 .cad-hint {
   margin: 0 0 8px;
   font-size: 13.5px;
-  line-height: 1.75;
-  color: var(--color-text);
+  line-height: 1.7;
+  color: var(--color-body);
 }
 .cad-hint code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
   color: var(--color-text);
@@ -999,36 +1063,43 @@ onMounted(async () => {
   font: inherit;
   padding: 10px 12px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-body);
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 .cad-asset:hover {
-  border-color: rgba(37, 99, 235, 0.4);
+  border-color: rgba(15, 23, 42, 0.18);
+  background: var(--color-surface-subtle);
 }
 .cad-asset.cad-is-active {
   border-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.06);
+  background: var(--color-info-soft);
 }
-/* 资产名是列表行的主文本，保持中性黑字（对照 ProfileList 的 .mpl-name 也是黑字 15px） */
+.cad-asset:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+/* 资产名是列表行的主文本：加粗一档，和下面的元信息形成落差。 */
 .cad-asset-title {
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--color-text);
 }
 .cad-asset-meta,
 .cad-asset-hashes {
-  font-size: 13px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
   line-height: 1.6;
   word-break: break-word;
 }
 .cad-asset-meta code,
 .cad-asset-hashes code,
 .cad-vinfo code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
   color: var(--color-text);
@@ -1044,50 +1115,132 @@ onMounted(async () => {
   flex-direction: column;
   gap: 2px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   padding: 7px 12px;
-  border-radius: 12px;
+  border-radius: 8px;
   border: 1px solid var(--color-line);
   background: var(--color-panel);
   color: var(--color-body);
   cursor: pointer;
   text-align: left;
 }
+.cad-version:hover {
+  border-color: rgba(15, 23, 42, 0.18);
+}
 .cad-version.cad-is-current {
   border-color: rgba(22, 163, 74, 0.45);
 }
 .cad-version.cad-is-active {
   border-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.07);
+  background: var(--color-info-soft);
+}
+.cad-version:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
 }
 .cad-version-tag {
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .cad-version-when {
-  font-size: 12.5px;
-  color: var(--color-muted);
-}
-.cad-vinfo {
-  padding: 10px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
   font-size: 13.5px;
-  line-height: 1.8;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+/* 版本信息：标题一行 + 三条带标签的事实 + 一条合并后的说明。 */
+.cad-vinfo {
+  padding: 12px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  font-size: 13.5px;
+  line-height: 1.75;
   color: var(--color-body);
 }
-.cad-vinfo p {
-  margin: 0 0 6px;
+.cad-vinfo-head {
+  margin: 0 0 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-line);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text);
 }
-.cad-vinfo p:last-child {
-  margin-bottom: 0;
+.cad-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cad-kv-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin: 0;
+}
+.cad-kv-k {
+  flex-shrink: 0;
+  width: 88px;
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.cad-kv-v {
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--color-body);
+  word-break: break-word;
+}
+.cad-vinfo-note {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-line);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-muted);
+}
+.cad-vinfo-note b {
+  color: var(--color-text);
+  font-weight: 600;
+}
+/* 页尾数据边界：与页首声明同一套折叠语汇。 */
+.cad-foot-wrap {
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+.cad-foot-wrap > summary {
+  padding: 8px 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  cursor: pointer;
+  list-style: none;
+}
+.cad-foot-wrap > summary::-webkit-details-marker {
+  display: none;
+}
+.cad-foot-wrap > summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+}
+.cad-foot-wrap[open] > summary::before {
+  content: '▾ ';
 }
 .cad-foot {
   margin: 0;
-  padding-top: 4px;
-  font-size: 13px;
-  line-height: 1.8;
-  color: var(--color-text);
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--color-line);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-body);
+}
+
+/* 窄宽度下顶栏说明让位给标题与刷新按钮，避免按钮被挤出可视区。 */
+@container cad-page (max-width: 760px) {
+  .topbar {
+    padding: 10px 16px;
+    min-height: 48px;
+  }
+  .tb-note {
+    display: none;
+  }
 }
 </style>

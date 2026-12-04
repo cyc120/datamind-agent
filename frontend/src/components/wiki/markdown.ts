@@ -25,6 +25,11 @@
  *   Markdown 会把连续行软换行成一段；这里按小字注释的排版来）。
  * - `| a | b |` + `|---|---|` 表格 → 真正的 `<table>`（有边框，见 `WikiEntryPage.vue`
  *   的 `.wk-md` 样式）。
+ * - 围栏代码块 ` ```lang … ``` ` → `<pre class="md-pre" data-lang="lang"><code>…</code></pre>`。
+ *   **这一条是因为聊天页复用了本渲染器才加的**：词条正文由服务端模板生成，语法是封闭集合、
+ *   永远没有围栏；但**模型输出**会给出 ` ```sql ` 这类块，若不被识别，三反引号会被当成
+ *   行内 code 的分隔符，渲染成一串空的 `<code>`——比不渲染更糟。加这条不改变词条正文的
+ *   渲染结果（它的输入里没有围栏）。
  * - 行内 `` `code` `` 与 `**粗体**`。
  * - **其他一律当普通文字**：不认 HTML、不认链接、不认图片。不认识的语法原样显示，
  *   不会变成可执行的东西 —— 这是"最小攻击面"的直接后果，不是漏做的功能。
@@ -92,7 +97,44 @@ function isTableStart(lines: string[], index: number): boolean {
 }
 
 function startsBlock(line: string): boolean {
-  return HEADING.test(line) || UL_ITEM.test(line) || OL_ITEM.test(line) || QUOTE.test(line) || isTableRow(line)
+  return HEADING.test(line) || UL_ITEM.test(line) || OL_ITEM.test(line) || QUOTE.test(line)
+    || isTableRow(line) || FENCE.test(line)
+}
+
+/** 围栏代码块的**开/闭**行：3 个以上反引号，可选语言标记（闭行不允许带语言）。 */
+const FENCE = /^\s{0,3}(`{3,})[ \t]*([A-Za-z0-9_+#.-]*)[ \t]*$/
+
+/**
+ * 围栏代码块 → `<pre class="md-pre" data-lang="…"><code>…</code></pre>`。
+ *
+ * WHY 必须支持它：本渲染器原本只服务**服务端模板生成**的词条正文（封闭语法集合，永远没有
+ * 围栏），但聊天页现在把**模型输出**也交给它。模型给出的 ` ```sql … ``` ` 若不被识别，
+ * 三反引号会被当成行内 code 的分隔符，渲染成一串空的 `<code>`——比不渲染更糟。
+ *
+ * 纪律与其它块一致：**先 escapeHtml 再插标签**，因此语言标记与代码正文都进不了 DOM 结构。
+ * 闭行长度必须 ≥ 开行（CommonMark 的规则），未闭合时一直取到文末——模型输出被截断时，
+ * 这是唯一如实的结果，不替它补一个闭行。
+ */
+function renderFence(lines: string[], start: number): { html: string; next: number } {
+  const open = FENCE.exec(lines[start])!
+  const ticks = open[1].length
+  const language = open[2] || ''
+  const body: string[] = []
+  let index = start + 1
+  while (index < lines.length) {
+    const close = FENCE.exec(lines[index])
+    if (close && close[1].length >= ticks && !close[2]) {
+      index += 1
+      break
+    }
+    body.push(lines[index])
+    index += 1
+  }
+  const attribute = language ? ` data-lang="${escapeHtml(language)}"` : ''
+  return {
+    html: `<pre class="md-pre"${attribute}><code>${escapeHtml(body.join('\n'))}</code></pre>`,
+    next: index,
+  }
 }
 
 function renderTable(lines: string[], start: number): { html: string; next: number } {
@@ -169,6 +211,12 @@ function renderBlocks(lines: string[]): string {
       const table = renderTable(lines, index)
       out.push(table.html)
       index = table.next
+      continue
+    }
+    if (FENCE.test(line)) {
+      const fence = renderFence(lines, index)
+      out.push(fence.html)
+      index = fence.next
       continue
     }
     if (QUOTE.test(line)) {

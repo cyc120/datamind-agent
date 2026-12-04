@@ -293,10 +293,10 @@ function onSelectSource(value: 'production' | 'report'): void {
   background: var(--color-accent);
 }
 .arf-timezone .arf-help-item {
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
 .arf-form code {
-  font-size: 13px;
+  font-size: 13.5px;
   word-break: break-all;
 }
 .arf-grid {
@@ -318,34 +318,44 @@ function onSelectSource(value: 'production' | 'report'): void {
   margin: 0 0 12px;
 }
 .arf-label {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .arf-input,
 .arf-textarea {
   font: inherit;
-  font-size: 14px;
-  padding: 6px 9px;
+  font-size: 13.5px;
+  padding: 6px 10px;
   border-radius: 8px;
-  border: 1px solid var(--color-line);
-  background: var(--color-ink);
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
   color: var(--color-text);
   min-width: 0;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.arf-input:focus-visible,
+.arf-textarea:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 .arf-input:read-only {
   color: var(--color-body);
-  background: rgba(15, 23, 42, 0.03);
+  background: var(--color-surface-subtle);
+  border-color: var(--color-line);
+  box-shadow: none;
 }
 .arf-textarea {
   resize: vertical;
   line-height: 1.6;
 }
 .arf-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
 }
 .arf-help {
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-text);
 }
@@ -359,7 +369,7 @@ function onSelectSource(value: 'production' | 'report'): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--color-body);
 }
 .arf-link {
@@ -372,23 +382,24 @@ function onSelectSource(value: 'production' | 'report'): void {
 }
 .arf-error {
   margin: 0 0 10px;
-  font-size: 14px;
-  color: #e11d48;
+  font-size: 13.5px;
+  color: var(--color-danger);
 }
-/* 提交按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .arf-submit {
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   padding: 8px 20px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .arf-submit:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-accent-hover);
   color: #ffffff;
 }
 .arf-submit:disabled {

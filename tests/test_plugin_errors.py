@@ -42,7 +42,7 @@ UNSUPPORTED = 'PARSE_ADAPTER_UNSUPPORTED'
 INVENTORY_KEYS = {'name', 'version', 'media_types', 'extensions', 'capabilities',
                   'enabled', 'loaded_from', 'registered_in_contract'}
 BUILTIN_NAMES = {'pdf-native', 'ohr-bench-json', 'docx-native', 'pptx-native', 'xlsx-native',
-                 'dxf-native', 'measurement-json'}
+                 'image-native', 'dxf-native', 'measurement-json'}
 
 try:  # The app needs the optional SQL stack; *only* that absence may skip this suite.
     from datamind import api as api_module

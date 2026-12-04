@@ -332,16 +332,17 @@ function act(rule: AuthorityRule, decision: ApprovalDecision): void {
   margin: 0 0 18px;
   padding: 2px 0 2px 16px;
   border: 0;
-  border-left: 2px solid #e11d48;
+  border-left: 2px solid var(--color-danger);
   border-radius: 0;
   background: none;
   color: var(--color-text);
 }
 .art-row {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 13px 15px;
+  padding: 15px 17px;
+  box-shadow: var(--shadow-card);
 }
 .art-head {
   display: flex;
@@ -351,40 +352,45 @@ function act(rule: AuthorityRule, decision: ApprovalDecision): void {
   margin-bottom: 10px;
 }
 .art-id {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-text);
   word-break: break-all;
 }
 /* 审批状态 / 载荷校验：判据类徽标，语义色（橙=待批、蓝=已批准、红=驳回/撤销、绿=校验通过）保留不动 */
 .art-state,
 .art-payload {
-  font-size: 13px;
-  padding: 3px 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 9px;
   border-radius: 999px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
 }
 .art-state.is-pending {
-  color: #ffffff; font-weight: 600;
+  color: var(--color-warn);
+  font-weight: 500;
   border-color: transparent;
-  background: #d97706;
+  background: var(--color-warn-soft);
 }
 .art-state.is-approved {
-  color: #ffffff; font-weight: 600;
+  color: var(--color-ok); font-weight: 500;
   border-color: transparent;
-  background: var(--color-accent);
+  background: var(--color-ok-soft);
 }
 .art-state.is-rejected,
 .art-state.is-revoked,
 .art-state.is-unknown {
-  color: #ffffff; font-weight: 600;
+  color: var(--color-danger);
+  font-weight: 500;
   border-color: transparent;
-  background: #e11d48;
+  background: var(--color-danger-soft);
 }
 .art-payload.is-ok {
-  color: #16a34a;
+  color: var(--color-ok);
 }
 .art-payload.is-warn {
-  color: #d97706;
+  color: var(--color-warn);
 }
 .art-facts {
   margin: 0;
@@ -401,13 +407,13 @@ function act(rule: AuthorityRule, decision: ApprovalDecision): void {
 .art-fact dt {
   flex-shrink: 0;
   width: 132px;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .art-fact dd {
   margin: 0;
   min-width: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
   word-break: break-word;
@@ -422,9 +428,9 @@ function act(rule: AuthorityRule, decision: ApprovalDecision): void {
 }
 .art-blocker {
   margin: 10px 0 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: #d97706;
+  color: var(--color-warn);
 }
 .art-actions {
   display: flex;
@@ -438,26 +444,34 @@ function act(rule: AuthorityRule, decision: ApprovalDecision): void {
   min-width: 220px;
   font: inherit;
   font-size: 13.5px;
-  padding: 6px 9px;
+  padding: 6px 10px;
   border-radius: 8px;
-  border: 1px solid var(--color-line);
-  background: var(--color-ink);
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-/* 审批按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
+.art-reason:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
 .art-btn {
   font: inherit;
   font-size: 13.5px;
   font-weight: 600;
   padding: 6px 14px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .art-btn:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-accent-hover);
   color: #ffffff;
 }
 .art-btn:disabled {
@@ -466,7 +480,7 @@ function act(rule: AuthorityRule, decision: ApprovalDecision): void {
 }
 .art-hint {
   margin: 8px 0 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-text);
 }

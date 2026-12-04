@@ -163,12 +163,6 @@ export const PUBLICATION_STATUS_OPTIONS = [
   { value: 'archived', label: '已归档' },
 ] as const
 
-export const LAYER_OPTIONS = [
-  { value: 'entries', label: '词条关系' },
-  { value: 'evidence', label: '来源证据' },
-  { value: 'runs', label: '运行轨迹' },
-] as const
-
 export interface WikiColorState {
   /** 是否启用颜色组；关闭 = 初始的深浅灰（契约 §9.2） */
   enabled: boolean

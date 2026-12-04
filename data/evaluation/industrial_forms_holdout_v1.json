@@ -1,7 +1,7 @@
 {
   "suite_version": "industrial-forms-holdout-v1",
   "provenance": "Synthetic follow-on templates authored after industrial-native-v1 was implemented. Author-provided field labels and regions, visually checked; not independent factory data or a blind benchmark. First-run parser remains frozen.",
-  "source_file": "output/pdf/industrial_forms_holdout_v1.pdf",
+  "source_file": "data/industrial_demo/industrial_forms_holdout_v1.pdf",
   "authoring_sha256": "a65e38904a5c1f75c814fce69f0251e9d442a13c12c20035c05d2a9f95b6817c",
   "frozen_parser_code_hashes": {
     "ingestion/industrial_facts.py": "b2f8ae5f5d9f628ec074c0d85f97469c71b9b7317221cbd128e89f8a1a386183",

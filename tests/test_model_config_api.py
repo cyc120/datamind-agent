@@ -65,7 +65,9 @@ class ProviderProtocolTest(unittest.TestCase):
 
     def test_local_hosts_bypass_system_proxy(self):
         """macOS/环境代理不应劫持 localhost 网关，否则会出现挂起或 502。"""
-        env = {"HTTP_PROXY": "http://127.0.0.1:7897", "HTTPS_PROXY": "http://127.0.0.1:7897"}
+        env = {"HTTP_PROXY": "http://127.0.0.1:7897", "HTTPS_PROXY": "http://127.0.0.1:7897",
+               "ALL_PROXY": "", "all_proxy": "", "http_proxy": "http://127.0.0.1:7897",
+               "https_proxy": "http://127.0.0.1:7897"}
         with patch.dict(os.environ, env, clear=False):
             local = providers.make_client("http://localhost:4000/v1/chat/completions", {}, 20)
             remote = providers.make_client("https://api.deepseek.com/v1/chat/completions", {}, 20)

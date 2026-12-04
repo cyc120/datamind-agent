@@ -17,6 +17,10 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[2]
+import sys
+sys.path.insert(0, str(ROOT))
+from datamind.cache_paths import model_dir
+
 CONTEXT = ROOT.parent / "datamind-demo-build" / "build_context"
 
 # 只收运行所需的目录，构建上下文由这份白名单生成，不做整仓库拷贝。
@@ -27,12 +31,8 @@ SKIP_DIR_NAMES = {
     "node_modules", ".venv", ".venv-formula", ".git", ".cache", "dist", ".vite",
 }
 SKIP_REL_PREFIXES = ("data/uploads", "data/object_store")
-# 冻结评测 JSON 引用的三份源 PDF 位于 output/（不入库），评测样本需要它们随镜像提供。
-EXTRA_FILES = (
-    "output/pdf/industrial_forms_holdout_v1.pdf",
-    "output/pdf/industrial_forms_development_v2.pdf",
-    "output/pdf/industrial_forms_acceptance_v2.pdf",
-)
+# 评测样例引用的源 PDF 已迁入 data/industrial_demo/（随 APP_DIRS 一并打包）。
+EXTRA_FILES: tuple[str, ...] = ()
 
 
 def _ignore(_directory: str, names: list[str]) -> set[str]:
@@ -64,7 +64,7 @@ def prepare_context() -> None:
     cache = CONTEXT / "model_cache"
     cache.mkdir(exist_ok=True)
     for name in ("fastembed", "ocr_models", "formula_models"):
-        source = ROOT / ".cache" / name
+        source = model_dir(name)
         if not source.is_dir():
             raise SystemExit(f"Missing offline model cache: {source}")
         for link in source.rglob("*"):

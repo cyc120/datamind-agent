@@ -218,29 +218,33 @@ async function submit(): Promise<void> {
 /* 类名统一 dima- 前缀（理由同 RunsPage 顶部注释：Tailwind v4 @layer utilities 撞名）。 */
 .dima-card {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px;
+  padding: 16px 20px;
+  box-shadow: var(--shadow-card);
 }
-/* 面板标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
 .dima-title {
   margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .dima-note {
-  margin: 5px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--color-text);
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--color-muted);
 }
 .dima-ref {
   margin-top: 10px;
   padding: 8px 10px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
 }
 .dima-ref-row {
   display: flex;
@@ -250,8 +254,8 @@ async function submit(): Promise<void> {
 }
 .dima-key {
   flex-shrink: 0;
-  width: 160px;
-  font-size: 13px;
+  width: 150px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .dima-val {
@@ -259,25 +263,28 @@ async function submit(): Promise<void> {
   color: var(--color-text);
   word-break: break-all;
 }
-/* 去框：改左侧 2px 红细条 + 黑色正文。原来这里是「描边 + 圆角 + 浅底」的卡片，与全站其它提示块不统一；红作为语义保留在细线上。 */
+/* 阻断提示：左侧 2px 语义色条 + 同色浅底（全站统一的警示语汇）。 */
 .dima-blocked {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
+  margin: 0 0 16px;
+  padding: 7px 11px;
   border: 0;
-  border-left: 2px solid #e11d48;
-  border-radius: 0;
-  background: none;
-  color: var(--color-text);
+  border-left: 2px solid var(--color-danger);
+  border-radius: 6px;
+  background: var(--color-danger-soft);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-danger);
 }
-/* 去框：改左侧 2px 橙细条 + 黑色正文。原来这里是「描边 + 圆角 + 浅底」的卡片，与全站其它提示块不统一；橙作为语义保留在细线上。 */
 .dima-warn {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
+  margin: 0 0 16px;
+  padding: 7px 11px;
   border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
-  color: var(--color-text);
+  border-left: 2px solid var(--color-warn);
+  border-radius: 6px;
+  background: var(--color-warn-soft);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-warn);
 }
 .dima-fields {
   display: grid;
@@ -290,21 +297,24 @@ async function submit(): Promise<void> {
   gap: 4px;
 }
 .dima-label {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .dima-input {
   font: inherit;
-  font-size: 14px;
-  padding: 7px 9px;
-  border: 1px solid var(--color-line);
+  font-size: 13.5px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-line-strong);
   border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.dima-input:focus {
+.dima-input:focus-visible {
   outline: none;
   border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 .dima-input:disabled {
   opacity: 0.6;
@@ -314,22 +324,22 @@ async function submit(): Promise<void> {
   resize: vertical;
   line-height: 1.6;
 }
-/* 提交按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .dima-submit {
   margin-top: 12px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  padding: 7px 18px;
-  border-radius: 999px;
+  padding: 7px 16px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .dima-submit:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  background: var(--color-accent-hover);
 }
 .dima-submit:disabled {
   opacity: 0.55;
@@ -337,20 +347,28 @@ async function submit(): Promise<void> {
 }
 .dima-hint {
   margin: 8px 0 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .dima-error {
   margin: 8px 0 0;
+  padding: 7px 11px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #e11d48;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 .dima-ok {
   margin: 8px 0 0;
+  padding: 7px 11px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #16a34a;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-ok);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 </style>

@@ -89,6 +89,7 @@ import secrets
 import socket
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -96,6 +97,7 @@ from fastapi import HTTPException
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
+from datamind import parse_contract
 from datamind import task_budget
 from datamind.auth import lock_identity
 from datamind.knowledge import ROOT
@@ -122,9 +124,17 @@ STALE_RUNNING_SECONDS = 120
 #: Total wave timeouts tolerated before the upload fails honestly instead of being retried
 #: forever (a 32 MiB PDF that never fits any single wave must eventually say so).
 MAX_WAVE_ATTEMPTS = 3
+# A checkpointing document can make progress for many waves, but not indefinitely.
+MAX_CHECKPOINT_WAVES = 1000
 DEADLINE_ERROR_CODE = 'UPLOAD_DEADLINE_EXCEEDED'
 WAVE_EXHAUSTED_ERROR_CODE = 'UPLOAD_WAVE_ATTEMPTS_EXHAUSTED'
+CHECKPOINT_WAVES_EXHAUSTED_ERROR_CODE = 'UPLOAD_CHECKPOINT_WAVES_EXHAUSTED'
 FALLBACK_ERROR_CODE = 'UPLOAD_PARSE_FAILED'
+#: The bytes carry a signature that contradicts the plugin the suffix selected. This is a
+#: *named cause* for a parse that already failed, never a substitute for a plugin that
+#: refuses with its own specific reason (a DWG named `.dxf` keeps
+#: `CAD_DWG_CONVERTER_UNAVAILABLE`).
+MEDIA_MISMATCH_ERROR_CODE = 'UPLOAD_MEDIA_MISMATCH'
 DWG_ERROR_CODE = 'CAD_DWG_CONVERTER_UNAVAILABLE'
 #: A completion (or a result write) whose claim generation is no longer the current one.
 #: Nothing is written when this is returned; the newer claim owns the row.
@@ -151,11 +161,14 @@ MAX_WORKER_ALIVE_SECONDS = 3600.0
 
 VECTOR_INDEX = 'deferred'
 VECTOR_INDEX_NOTE = ('上传管道在解析波次内建立切片与向量（ingestion/upload_index.py），'
-                     '与知识库摄取共用同一发布顺序协议；未建立时如实报告 deferred/failed。')
+                     '与知识库摄取共用同一发布顺序协议；按本代报告 pending/deferred/failed。')
 #: The vector index state once the upload's chunks and vectors exist.
 VECTOR_INDEX_EMBEDDED = 'embedded'
 #: The vector index state when indexing was attempted and failed.
 VECTOR_INDEX_FAILED = 'failed'
+VECTOR_INDEX_PENDING = 'pending'
+INDEX_TIMEOUT_CODE = 'UPLOAD_INDEX_TIMEOUT'
+INDEX_INTERRUPTED_CODE = 'UPLOAD_INDEX_INTERRUPTED'
 #: Derived searchability (R05). `index_state` is the frozen trichotomy; `index_note` is the
 #: machine-readable reason a caller maps to human text (never shown raw in a UI).
 INDEX_STATE_INDEXED = 'indexed'
@@ -336,6 +349,60 @@ JOB_UPSERT = '''
     RETURNING status'''
 
 
+def _recognition(staged, declared):
+    """Read the signature once and separate it from the declared (extension) type.
+
+    The two answers a file type has are stored separately and never collapsed into one
+    value: `declared` is what the enabled plugin claims for the suffix (admission already
+    answered that), while `detected` is what the bytes actually are. `no_signature` is a
+    real answer too — JSON and plain text have no signature to read — so it is recorded as
+    such instead of being reported as a mismatch.
+
+    A file that cannot be read is reported as `unreadable`, never omitted: an upload whose
+    type was never verified must not look identical to one that was. Reading the 1 KiB
+    header is bounded and happens once per upload, here, so every later surface (list,
+    detail, parse analysis) reports the same two facts without touching the bytes again.
+    """
+    path = staged.get('absolute_path') or str((ROOT / staged['source_path']).resolve())
+    try:
+        detected = parse_contract.detect_media_type(path)
+    except Exception:
+        detected = None
+    return parse_contract.classify_recognition(declared, detected)
+
+
+def media_mismatch(claim):
+    """The recorded contradiction for a claim whose bytes are not what its suffix declared.
+
+    Returns the two types when the recognition state is `mismatch`, else `None`. The value
+    comes from the record written at enqueue, so no file is re-read here and a legacy row
+    (which has no recognition state) simply reports nothing instead of a guess.
+    """
+    upload = claim.get('upload') if isinstance(claim, dict) else None
+    if not isinstance(upload, dict):
+        return None
+    if upload.get('recognition_state') != parse_contract.RECOGNITION_MISMATCH:
+        return None
+    return {'declared': upload.get('media_type'),
+            'detected': upload.get('media_type_detected')}
+
+
+def _plugin_crashed(error):
+    """Whether `error` is `invoke_plugin`'s generic "the handler raised" attribution.
+
+    `invoke_plugin` reports every non-HTTPException a handler raises as
+    `PARSE_ADAPTER_UNSUPPORTED` with `details.reason` either `handler_failed` (the handler
+    crashed) or `library_missing` (an optional parser library is absent). Only the first is a
+    statement about **these bytes**; a missing library is an environment fact, and a plugin's
+    own `HTTPException` is a deliberate refusal the plugin already named.
+    """
+    detail = error.detail if isinstance(error.detail, dict) else {}
+    if detail.get('error_code') != PARSE_ADAPTER_UNSUPPORTED:
+        return False
+    details = detail.get('details')
+    return isinstance(details, dict) and details.get('reason') == 'handler_failed'
+
+
 def enqueue(staged, provenance, dsn, identity):
     """Register one staged file and arm its parse job; returns the 201 payload.
 
@@ -364,12 +431,15 @@ def enqueue(staged, provenance, dsn, identity):
     # 绝对路径必须由**拥有暂存根的一方**计算（`file_uploads` 的 ROOT 可能被测试打桩）；
     # 用导入到本模块的 ROOT 去拼会在暂存根被重定向时算出错误路径。
     source_uri = staged.get('absolute_path') or str((ROOT / staged['source_path']).resolve())
+    recognition = _recognition(staged, media_type)
     with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         actor = lock_identity(cur, identity, 'admin')
         upload = {'upload_id': ids['upload_id'], 'job_id': ids['job_id'],
                   'filename': staged['name'], 'media_type': media_type,
                   'provenance': provenance, 'source_path': source_uri,
                   'source_sha256': staged['source_sha256'], 'bytes': staged['bytes'],
+                  'media_type_detected': recognition['detected'],
+                  'recognition_state': recognition['state'],
                   'submitted_by': {'user_id': actor['user_id'],
                                    'display_name': actor['display_name'],
                                    'roles': list(actor['roles'])},
@@ -384,7 +454,12 @@ def enqueue(staged, provenance, dsn, identity):
             # token. The attempt counter is history and is deliberately not reset.
             _clear_claim_token(cur, ids['job_id'])
     return {'upload_id': ids['upload_id'], 'job_id': ids['job_id'], 'filename': staged['name'],
-            'media_type': media_type, 'status': job_status, 'review_required': True}
+            'media_type': media_type, 'status': job_status, 'review_required': True,
+            # The recognition answer is already known here (it is read from the staged bytes
+            # just above). Returning it makes a mislabeled file visible at upload time
+            # instead of only after a parse wave has run and failed.
+            'media_type_detected': recognition['detected'],
+            'recognition_state': recognition['state']}
 
 
 # --------------------------------------------------------------------------------------
@@ -474,8 +549,11 @@ def searchability(status, needs_review, chunks, *, block_count=0):
 
 def _searchability(asset, counts):
     """`searchability` over one upload item's asset row and counted stores."""
+    # A retry can leave chunks from a previous parse.  Once this generation records an
+    # index report, those rows do not prove the current parse has been indexed.
+    chunks = 0 if _generation_index_unusable(asset) else counts.get('chunks')
     return searchability(_asset_status(asset), asset['needs_review'],
-                         counts.get('chunks'), block_count=counts.get('block_count'))
+                         chunks, block_count=counts.get('block_count'))
 
 
 def _item(job, asset, counts):
@@ -486,11 +564,23 @@ def _item(job, asset, counts):
     return {'upload_id': upload['upload_id'], 'job_id': job['job_id'],
             'document_id': asset['document_id'], 'filename': upload.get('filename'),
             'media_type': upload.get('media_type'), 'provenance': upload.get('provenance'),
+            # The two answers a type has, kept apart: `media_type` is what the plugin
+            # declares for the suffix, `media_type_detected` is what the leading bytes
+            # actually are. `recognition_state` says how they relate; a row written before
+            # this was recorded reports null = unknown instead of a guessed value.
+            'media_type_detected': upload.get('media_type_detected'),
+            'recognition_state': upload.get('recognition_state'),
             'status': job['status'], 'created_at': job['created_at'],
             'review_state': 'approved' if not asset['needs_review'] else 'pending_review',
             'review_required': bool(asset['needs_review']),
             'searchable': searchable, 'index_state': index_state, 'index_note': index_note,
+            # The index *fact* (pending/embedded/failed/deferred) travels with every item, not
+            # only with the detail: `approve` refuses while the current generation is still
+            # building its index (UPLOAD_INDEX_IN_PROGRESS), so a client that only has the list
+            # must be able to tell "still building" from "failed" before offering the action.
+            'vector_index': _vector_index_state(asset, counts),
             'index_error_code': index_report.get('error_code'),
+            'index_cleanup_error_code': index_report.get('cleanup_error_code'),
             'block_count': counts['block_count'], 'locator_count': counts['locator_count'],
             'unsupported_features': list(summary.get('unsupported_features') or [])}
 
@@ -524,7 +614,9 @@ def _detail(job, asset, counts):
                  'vector_index': _vector_index_state(asset, counts),
                  'vector_index_note': VECTOR_INDEX_NOTE,
                  'index_error_code': index_report.get('error_code'),
+                 'index_cleanup_error_code': index_report.get('cleanup_error_code'),
                  'chunk_count': counts['chunks'],
+                 'page_checkpoint': _checkpoint_detail(asset),
                  'wave_deadline_seconds': wave_deadline(),
                  'wave_timeouts': int(_upload_meta(asset).get('wave_timeouts') or 0),
                  'locator_stores': {'contract_blocks': counts['contract_blocks'],
@@ -535,10 +627,33 @@ def _detail(job, asset, counts):
     return item
 
 
+def _checkpoint_detail(asset):
+    """Expose only stored progress counters; never read a PDF or hash a model on GET."""
+    progress = _upload_meta(asset).get('page_checkpoint')
+    if not isinstance(progress, dict):
+        return None
+    completed, total, state = (progress.get('completed_pages'), progress.get('total_pages'),
+                               progress.get('state'))
+    if (type(completed) is not int or type(total) is not int or not 0 <= completed <= total <= 10000
+            or state not in ('in_progress', 'complete')):
+        return None
+    return {'completed_pages': completed, 'total_pages': total, 'state': state}
+
+
 def _index_report(asset):
     """The stored indexing outcome for this upload, or an empty report."""
     stored = (asset.get('quality_detail') or {}).get('index')
     return stored if isinstance(stored, dict) else {}
+
+
+def _generation_index_unusable(asset):
+    """An incomplete or empty new generation cannot publish old chunk rows.
+
+    Historical reports carry no attempt and retain their established behaviour.
+    """
+    report = _index_report(asset)
+    return (isinstance(report.get('attempt'), int) and not isinstance(report.get('attempt'), bool)
+            and report['attempt'] > 0 and report.get('index_state') in ('pending', 'failed', 'deferred'))
 
 
 def _vector_index_state(asset, counts):
@@ -550,6 +665,8 @@ def _vector_index_state(asset, counts):
     reported as `failed`, and only a document that had nothing to index is `deferred`.
     A failure must never be laundered into "nothing to do".
     """
+    if _generation_index_unusable(asset):
+        return _index_report(asset)['index_state']
     if counts['chunks'] > 0:
         return VECTOR_INDEX_EMBEDDED
     if _index_report(asset).get('error_code'):
@@ -702,7 +819,8 @@ def _claim(cur, upload_id=None):
             'provenance': upload.get('provenance'),
             'upload': {key: upload[key] for key in
                        ('upload_id', 'job_id', 'filename', 'media_type', 'provenance',
-                        'source_path', 'source_sha256', 'bytes', 'submitted_by', 'submitted_at')
+                        'source_path', 'source_sha256', 'bytes', 'media_type_detected',
+                        'recognition_state', 'submitted_by', 'submitted_at')
                        if key in upload}}
 
 
@@ -730,7 +848,68 @@ def _lock_live_claim(cur, claim):
     return cur.fetchone() is not None
 
 
-def _record_wave_timeout(dsn, claim):
+def _record_page_checkpoint(dsn, claim, progress):
+    """Best-effort, token-fenced progress write; never block behind a concurrent upload."""
+    completed, total = progress.get('completed_pages'), progress.get('total_pages')
+    identity, version = progress.get('identity'), progress.get('parser_version')
+    if (type(completed) is not int or type(total) is not int or not 0 <= completed <= total <= 10000
+            or not isinstance(identity, str) or not re.fullmatch('[0-9a-f]{64}', identity)
+            or not isinstance(version, str) or not version or len(version) > 128
+            or progress.get('state') not in ('in_progress', 'complete')):
+        return False
+    try:
+        with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute('''SELECT j.job_id FROM ingest_jobs j
+                JOIN ingest_job_claims c ON c.job_id=j.job_id
+                WHERE j.job_id=%s AND j.document_id=%s AND j.status='running' AND c.claim_token=%s
+                FOR UPDATE OF j,c NOWAIT''', (claim['job_id'], claim['document_id'], claim['claim_token']))
+            if cur.fetchone() is None:
+                return False
+            cur.execute('SELECT quality_detail FROM document_assets WHERE document_id=%s FOR UPDATE NOWAIT',
+                        (claim['document_id'],))
+            row = cur.fetchone()
+            if not row:
+                return False
+            quality = dict(row.get('quality_detail') or {})
+            upload = dict(quality.get('upload') or {})
+            previous = upload.get('page_checkpoint') or {}
+            if (progress.get('_final') and previous.get('identity') == identity
+                    and type(previous.get('completed_pages')) is int
+                    and completed < previous['completed_pages']):
+                # A full scan discovered deleted/corrupt cache pages. Correct the high
+                # water mark too, so recomputing them counts as progress in later waves.
+                upload['checkpoint_timeout_pages'] = 0
+                upload['checkpoint_no_progress'] = 0
+            if (not progress.get('_final') and previous.get('identity') == identity and previous.get('total_pages') == total
+                    and type(previous.get('completed_pages')) is int
+                    and previous['completed_pages'] > completed):
+                # Previously saved pages may not yet have been visited in this wave.
+                completed = previous['completed_pages']
+            state = 'complete' if progress['state'] == 'complete' and completed == total else 'in_progress'
+            upload['page_checkpoint'] = {'completed_pages': completed, 'total_pages': total,
+                                         'state': state, 'identity': identity, 'parser_version': version}
+            quality['upload'] = upload
+            cur.execute('UPDATE document_assets SET quality_detail=%s WHERE document_id=%s',
+                        (Json(quality), claim['document_id']))
+        return True
+    except psycopg2.Error:
+        return False
+
+
+def _checkpoint_reporter(dsn, claim):
+    last = {'when': None, 'pages': 0}
+    def report(progress):
+        now = time.monotonic()
+        if (not progress.get('_final') and last['when'] is not None
+                and progress['completed_pages'] - last['pages'] < 5
+                and now - last['when'] < 1.0):
+            return
+        if _record_page_checkpoint(dsn, claim, progress):
+            last.update(when=now, pages=progress['completed_pages'])
+    return report
+
+
+def _record_wave_timeout(dsn, claim, *, include_streak=False):
     """Count how many waves this upload has burned; reads and writes the stored metadata.
 
     The counter lives in `document_assets.quality_detail.upload` (no new column, no new
@@ -752,12 +931,75 @@ def _record_wave_timeout(dsn, claim):
         quality = dict((row or {}).get('quality_detail') or {})
         upload = dict(quality.get('upload') or {})
         attempts = int(upload.get('wave_timeouts') or 0) + 1
+        progress = upload.get('page_checkpoint') if claim.get('suffix') == '.pdf' else None
+        if isinstance(progress, dict) and type(progress.get('completed_pages')) is int:
+            completed = progress['completed_pages']
+            identity = progress.get('identity')
+            previous = upload.get('checkpoint_timeout_identity')
+            highwater = upload.get('checkpoint_timeout_pages', 0) if previous == identity else 0
+            highwater = highwater if type(highwater) is int and highwater >= 0 else 0
+            prior = upload.get('checkpoint_no_progress', 0) if previous == identity else 0
+            prior = prior if type(prior) is int and prior >= 0 else 0
+            streak = 0 if completed > highwater else prior + 1
+            upload['checkpoint_timeout_identity'] = identity
+            upload['checkpoint_timeout_pages'] = max(completed, highwater)
+            upload['checkpoint_no_progress'] = streak
+        else:
+            streak = attempts
         upload['wave_timeouts'] = attempts
         upload['plugin'] = _adapter_for(claim['suffix'])
         quality['upload'] = upload
         cur.execute('UPDATE document_assets SET quality_detail=%s WHERE document_id=%s',
                     (Json(quality), claim['document_id']))
-    return attempts
+    return {'attempts': attempts, 'streak': streak} if include_streak else attempts
+
+
+def _lock_pending_index(cur, claim):
+    """Lock and identify a committed parse whose index still belongs to this attempt.
+
+    A completed claim has no token.  The attempt, terminal job and the pending marker
+    must all match: a re-upload can be queued before the next attempt is claimed, so
+    attempt alone is not a sufficient fence.
+    """
+    attempt = claim.get('attempt')
+    if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
+        return None
+    cur.execute('''SELECT j.status,c.attempt,c.claim_token,a.quality_detail
+        FROM ingest_jobs j JOIN ingest_job_claims c ON c.job_id=j.job_id
+        JOIN document_assets a ON a.document_id=j.document_id
+        WHERE j.job_id=%s AND j.document_id=%s AND j.status IN ('succeeded','partial_failure','failed')
+          AND c.attempt=%s AND c.claim_token IS NULL
+        FOR UPDATE OF j,c,a NOWAIT''', (claim['job_id'], claim['document_id'], attempt))
+    row = cur.fetchone()
+    if not row:
+        return None
+    quality = dict(row.get('quality_detail') or {})
+    index = quality.get('index')
+    if not isinstance(index, dict) or index.get('index_state') != 'pending' or index.get('attempt') != attempt:
+        return None
+    return row, quality
+
+
+def _record_index_interrupted(dsn, claim, code):
+    """Record interrupted post-commit indexing without touching a newer generation."""
+    for retry in range(20):
+        try:
+            with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                locked = _lock_pending_index(cur, claim)
+                if not locked:
+                    return None
+                row, quality = locked
+                quality['index'] = {'index_state': 'failed', 'attempt': claim['attempt'],
+                                    'chunk_count': 0, 'error_code': code}
+                cur.execute('UPDATE document_assets SET quality_detail=%s WHERE document_id=%s',
+                            (Json(quality), claim['document_id']))
+                return row['status']
+        except psycopg2.errors.LockNotAvailable:
+            # enqueue and approval lock asset/job in different orders. Never wait for one
+            # row while holding the other: rollback this transaction before retrying.
+            if retry == 19:
+                raise
+            time.sleep(.05)
 
 
 def _finish(dsn, claim, status, error_code=None):
@@ -796,19 +1038,31 @@ def _execute(dsn, claim, deadline_s=None, *, in_process=False):
         else:
             if deadline_s is None:
                 deadline_s = wave_deadline()
+            child_env = dict(os.environ)
+            # The PDF parser uses the wave deadline to skip optional image OCR in time
+            # to leave room for persistence and indexing. Keep the hard deadline in the
+            # parent; this is only a best-effort reserve, never a replacement for it.
+            child_env['DATAMIND_UPLOAD_DEADLINE_MONOTONIC'] = str(time.monotonic() + deadline_s)
+            child_env['DATAMIND_UPLOAD_BUDGET_SECONDS'] = str(deadline_s)
             outcome = task_budget.run_bounded(
                 'ingestion.upload_pipeline', 'run_parse',
                 [claim, task_budget.effective_dsn(dsn)], deadline_s=deadline_s,
-                fallback_error_code=FALLBACK_ERROR_CODE, cwd=str(ROOT))
+                fallback_error_code=FALLBACK_ERROR_CODE, cwd=str(ROOT), env=child_env)
     except HTTPException as error:
         detail = error.detail if isinstance(error.detail, dict) else {}
         code = _safe_code(detail.get('error_code'))
-        return {'outcome': 'failed' if _finish(dsn, claim, 'failed', code) else 'claim_lost',
-                'error_code': code}
+        if _finish(dsn, claim, 'failed', code):
+            return {'outcome': 'failed', 'error_code': code}
+        committed = _record_index_interrupted(dsn, claim, INDEX_INTERRUPTED_CODE)
+        return {'outcome': committed or 'claim_lost',
+                'error_code': INDEX_INTERRUPTED_CODE if committed else code}
     except Exception:
         # Never return exception text, stack traces, paths or connection secrets.
-        return {'outcome': 'failed' if _finish(dsn, claim, 'failed', FALLBACK_ERROR_CODE)
-                else 'claim_lost', 'error_code': FALLBACK_ERROR_CODE}
+        if _finish(dsn, claim, 'failed', FALLBACK_ERROR_CODE):
+            return {'outcome': 'failed', 'error_code': FALLBACK_ERROR_CODE}
+        committed = _record_index_interrupted(dsn, claim, INDEX_INTERRUPTED_CODE)
+        return {'outcome': committed or 'claim_lost',
+                'error_code': INDEX_INTERRUPTED_CODE if committed else FALLBACK_ERROR_CODE}
     if outcome.get('status') == 'ok':
         value = outcome.get('value') or {}
         if value.get('claim_lost'):
@@ -826,29 +1080,44 @@ def _execute(dsn, claim, deadline_s=None, *, in_process=False):
         return {'outcome': status if saved else 'claim_lost', 'analysis': value.get('analysis'),
                 'elapsed_ms': outcome.get('elapsed_ms')}
     if outcome.get('status') == 'cancelled':
-        return {'outcome': 'cancelled' if _finish(dsn, claim, 'cancelled') else 'claim_lost',
-                'error_code': 'TASK_CANCELLED'}
+        if _finish(dsn, claim, 'cancelled'):
+            return {'outcome': 'cancelled', 'error_code': 'TASK_CANCELLED'}
+        committed = _record_index_interrupted(dsn, claim, INDEX_INTERRUPTED_CODE)
+        return {'outcome': committed or 'claim_lost',
+                'error_code': INDEX_INTERRUPTED_CODE if committed else 'TASK_CANCELLED'}
     if outcome.get('status') == 'timeout':
         # The *wave* ran out of time, not the upload. The job stays `running` and claimable
         # (after `stale_running_seconds`) instead of being reported as a failed parse — but
         # only for a bounded number of waves, so a permanently oversized upload fails
         # honestly instead of being retried forever.
-        attempts = _record_wave_timeout(dsn, claim)
-        if attempts is None:
+        timeout = _record_wave_timeout(dsn, claim, include_streak=True)
+        if timeout is None:
+            committed = _record_index_interrupted(dsn, claim, INDEX_TIMEOUT_CODE)
+            if committed:
+                return {'outcome': committed, 'error_code': INDEX_TIMEOUT_CODE,
+                        'deadline_seconds': outcome.get('deadline_seconds'),
+                        'elapsed_ms': outcome.get('elapsed_ms')}
             return {'outcome': 'claim_lost', 'error_code': CLAIM_LOST_ERROR_CODE,
                     'deadline_seconds': outcome.get('deadline_seconds'),
                     'elapsed_ms': outcome.get('elapsed_ms')}
-        if attempts >= MAX_WAVE_ATTEMPTS:
-            saved = _finish(dsn, claim, 'failed', WAVE_EXHAUSTED_ERROR_CODE)
+        attempts = timeout['attempts']
+        if timeout['streak'] >= MAX_WAVE_ATTEMPTS or attempts >= MAX_CHECKPOINT_WAVES:
+            code = (CHECKPOINT_WAVES_EXHAUSTED_ERROR_CODE if attempts >= MAX_CHECKPOINT_WAVES
+                    else WAVE_EXHAUSTED_ERROR_CODE)
+            saved = _finish(dsn, claim, 'failed', code)
             return {'outcome': 'failed' if saved else 'claim_lost',
-                    'error_code': WAVE_EXHAUSTED_ERROR_CODE, 'wave_timeouts': attempts,
+                    'error_code': code, 'wave_timeouts': attempts,
                     'deadline_seconds': outcome.get('deadline_seconds')}
         return {'outcome': 'running', 'error_code': DEADLINE_ERROR_CODE,
                 'wave_timeouts': attempts, 'deadline_seconds': outcome.get('deadline_seconds'),
                 'elapsed_ms': outcome.get('elapsed_ms')}
     code = _safe_code(outcome.get('error_code'))
-    return {'outcome': 'failed' if _finish(dsn, claim, 'failed', code) else 'claim_lost',
-            'error_code': code, 'elapsed_ms': outcome.get('elapsed_ms')}
+    if _finish(dsn, claim, 'failed', code):
+        return {'outcome': 'failed', 'error_code': code, 'elapsed_ms': outcome.get('elapsed_ms')}
+    committed = _record_index_interrupted(dsn, claim, INDEX_INTERRUPTED_CODE)
+    return {'outcome': committed or 'claim_lost',
+            'error_code': INDEX_INTERRUPTED_CODE if committed else code,
+            'elapsed_ms': outcome.get('elapsed_ms')}
 
 
 def work_once(dsn, upload_id=None, *, deadline_s=None, workers=1, in_process=False):
@@ -1106,8 +1375,10 @@ def approve(upload_id, dsn, identity, *, reason=None):
         job, asset = _load(cur, upload_id, locked=True)
         if job['status'] not in ('succeeded', 'partial_failure'):
             fail('UPLOAD_NOT_REVIEWABLE', 409, job_status=job['status'])
+        if _generation_index_unusable(asset) and _index_report(asset).get('index_state') == 'pending':
+            fail('UPLOAD_INDEX_IN_PROGRESS', 409)
         counts = _counts(cur, asset['document_id'])
-        searchable = counts['chunks'] > 0
+        searchable = counts['chunks'] > 0 and not _generation_index_unusable(asset)
         quality = dict(asset.get('quality_detail') or {})
         quality['review_approval'] = {
             'user_id': actor['user_id'], 'display_name': actor['display_name'],
@@ -1225,8 +1496,36 @@ def run_parse(claim, dsn):
     # A patched entry still wins for an enabled extension; the lookup above only gates.
     parser_entry = PARSERS.get(claim['suffix']) or _plugin_parser(manifest)
     path = _staged_path(claim)
-    with contextlib.redirect_stdout(sys.stderr):
-        result, extra = parser_entry(path, claim)
+    from . import pdf_checkpoint
+    progress = (pdf_checkpoint.progress_reporter(_checkpoint_reporter(dsn, claim))
+                if claim.get('suffix') == '.pdf' else contextlib.nullcontext())
+    with contextlib.redirect_stdout(sys.stderr), progress:
+        try:
+            result, extra = parser_entry(path, claim)
+        except HTTPException as error:
+            # `invoke_plugin` maps a handler that raised to the generic
+            # `PARSE_ADAPTER_UNSUPPORTED / handler_failed`, which is what a mislabeled file
+            # actually produces (the PDF reader crashes on PNG bytes). That attribution is
+            # replaced by the named cause when the signature says the bytes belong to another
+            # type. Two other refusals always survive untouched: a plugin's own stable code
+            # (`passed_through` — a DWG named `.dxf` says "converter required") and a missing
+            # optional library (`library_missing`, an environment fact, not the file's).
+            if _plugin_crashed(error):
+                mismatch = media_mismatch(claim)
+                if mismatch is not None:
+                    fail(MEDIA_MISMATCH_ERROR_CODE, 422, suffix=claim.get('suffix'), **mismatch)
+            raise
+        except Exception:
+            # A parser entry that raised something other than an HTTPException (a patched
+            # entry, or code that bypasses the plugin wrapper). Same diagnosis: when the
+            # bytes carry a signature that contradicts the suffix, name that cause instead of
+            # the bare fallback, so the operator is told what to fix (rename/re-upload as the
+            # type the bytes actually are) rather than being shown a library error about a
+            # format they did not choose.
+            mismatch = media_mismatch(claim)
+            if mismatch is not None:
+                fail(MEDIA_MISMATCH_ERROR_CODE, 422, suffix=claim.get('suffix'), **mismatch)
+            raise
     payload = result.payload
     parse_status = payload['parse_status']
     terminal = ('succeeded' if parse_status == 'parsed'
@@ -1242,7 +1541,15 @@ def run_parse(claim, dsn):
                                                payload=payload, dsn=dsn)
         analysis = _analysis_of(claim, payload, stored, extra)
         summary = _summary_of(payload, stored, analysis)
-        quality = {'upload': claim['upload'], 'parse_contract': summary, 'analysis': analysis}
+        cur.execute('SELECT quality_detail FROM document_assets WHERE document_id=%s', (claim['document_id'],))
+        previous_asset = cur.fetchone()
+        stored_upload = ((previous_asset or {}).get('quality_detail') or {}).get('upload')
+        upload = (dict(stored_upload) if isinstance(stored_upload, dict)
+                  and claim.get('source_sha256') and stored_upload.get('source_sha256') == claim.get('source_sha256')
+                  else dict(claim['upload']))
+        quality = {'upload': upload, 'parse_contract': summary, 'analysis': analysis,
+                   'index': {'index_state': 'pending', 'attempt': claim['attempt'],
+                             'chunk_count': 0, 'error_code': None}}
         cur.execute('''UPDATE document_assets SET quality_detail=%s,parser_version=%s,page_count=%s
             WHERE document_id=%s''',
                     (Json(quality), payload['manifest'].get('parser_version'),
@@ -1294,23 +1601,46 @@ def _index_parsed_document(dsn, document_id, *, claim=None):
     report = upload_index.index_document(dsn, document_id, claim=claim)
     if report.get('index_state') == upload_index.INDEX_SUPERSEDED:
         # The newer generation owns this document's index; recording a report here would
-        # overwrite the newer generation's own report with a stale one.
+        # overwrite the newer generation's own report with a stale one. A transient
+        # failed generation check can also return superseded without any newer attempt;
+        # only the same still-pending attempt is marked interrupted in that case.
+        if claim is not None:
+            _record_index_interrupted(dsn, claim, INDEX_INTERRUPTED_CODE)
         return report
-    try:
-        with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute('SELECT quality_detail FROM document_assets WHERE document_id=%s',
-                        (document_id,))
-            row = cur.fetchone()
-            quality = dict((row or {}).get('quality_detail') or {})
-            quality['index'] = {'index_state': report.get('index_state'),
-                                'chunk_count': report.get('chunk_count', 0),
-                                'error_code': report.get('error_code'),
-                                'vector_index': upload_index.COLLECTION}
-            cur.execute('UPDATE document_assets SET quality_detail=%s WHERE document_id=%s',
-                        (Json(quality), document_id))
-    except Exception:
-        # The report is a convenience; failing to store it must not fail the parse.
-        pass
+    for retry in range(20):
+        try:
+            with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                if claim is not None:
+                    locked = _lock_pending_index(cur, claim)
+                    if not locked:
+                        # A re-upload may already be queued even if attempt hasn't advanced.
+                        return report
+                    _, quality = locked
+                else:
+                    cur.execute('SELECT quality_detail FROM document_assets WHERE document_id=%s FOR UPDATE',
+                                (document_id,))
+                    row = cur.fetchone()
+                    quality = dict((row or {}).get('quality_detail') or {})
+                quality['index'] = {'index_state': report.get('index_state'),
+                                    'chunk_count': report.get('chunk_count', 0),
+                                    'error_code': report.get('error_code'),
+                                    'cleanup_error_code': report.get('cleanup_error_code'),
+                                    'vector_index': upload_index.COLLECTION}
+                if claim is not None:
+                    quality['index']['attempt'] = claim['attempt']
+                cur.execute('UPDATE document_assets SET quality_detail=%s WHERE document_id=%s',
+                            (Json(quality), document_id))
+            break
+        except psycopg2.errors.LockNotAvailable:
+            if retry == 19:
+                raise
+            time.sleep(.05)
+        except Exception:
+            # The parent must see a claim-bearing report failure and try to record an
+            # interrupted index; a legacy claimless caller keeps historical behaviour.
+            if claim is not None:
+                raise
+            break
     return report
 
 

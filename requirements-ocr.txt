@@ -1,3 +1,6 @@
--r requirements-rag.txt
+-r requirements-sql.txt
+pymupdf>=1.24,<2
+fastembed>=0.8,<1
+qdrant-client>=1.12,<1.13
 rapidocr==3.9.2
 onnxruntime>=1.20,<2

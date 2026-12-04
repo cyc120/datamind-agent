@@ -29,7 +29,11 @@ def parse(path, document_id, source_version, options=None):
 
     from ingestion import ingest
 
-    blocks, page_count, detail = ingest.parse_pdf(path, document_id, include_quality=True)
+    # Upload jobs carry a generation token; ad-hoc plugin calls keep the historical
+    # uncached behaviour, so injected/test engines cannot pollute durable checkpoints.
+    checkpoint = isinstance(options, dict) and bool(options.get('claim_token'))
+    blocks, page_count, detail = ingest.parse_pdf(path, document_id, include_quality=True,
+                                                  checkpoint=checkpoint)
     import pymupdf
     document = pymupdf.open(path)
     try:
@@ -42,4 +46,9 @@ def parse(path, document_id, source_version, options=None):
                                      doc_id=document_id, blocks=blocks,
                                      page_sizes=page_sizes, detail=detail,
                                      parser_version=ingest.PARSER_VERSION)
-    return result, {'pages': page_count}
+    extra = {'pages': page_count}
+    # The contract carries the content and locators; the upload detail also needs the
+    # bounded image OCR coverage so partial processing is visible to the operator.
+    if detail.get('image_ocr') is not None:
+        extra['image_ocr'] = detail['image_ocr']
+    return result, extra

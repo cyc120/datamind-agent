@@ -650,9 +650,10 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
 /* 类名统一 mpe- 前缀，避开 Tailwind v4 @layer utilities 的同名工具类。 */
 .mpe {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px 16px;
+  padding: 16px 18px 18px;
+  box-shadow: var(--shadow-card);
 }
 .mpe-head {
   display: flex;
@@ -660,14 +661,16 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
   gap: 10px;
   flex-wrap: wrap;
 }
-.mpe-title {
+.mpe-title {  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .mpe-sub {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 .mpe-presets {
@@ -680,18 +683,21 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
    原来是白底灰字细描边，和整页的蓝色语言不统一。 */
 .mpe-preset {
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 4px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
   cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .mpe-preset:hover {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 /* 一行一个字段：原来两列并排（配置名称｜协议、鉴权方式｜max_tokens）看着乱，
    用户要求改成逐行。 */
@@ -718,44 +724,46 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
 .mpe-label {
   font-size: 13.5px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-muted);
   letter-spacing: 0.01em;
 }
 .mpe-input {
   font: inherit;
-  font-size: 14px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--color-line);
+  font-size: 13.5px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--color-line-strong);
   background: var(--color-panel);
   color: var(--color-text);
   min-width: 0;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 .mpe-input:focus {
   outline: none;
   border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 .mpe-input.is-missing {
-  border-color: #e11d48;
-  background: rgba(225, 29, 72, 0.05);
+  border-color: var(--color-danger);
+  background: var(--color-danger-soft);
 }
 .mpe-input:disabled {
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   color: var(--color-muted);
 }
 .mpe-textarea {
   resize: vertical;
 }
 .mpe-hint {
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.6;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .mpe-hint.is-warn {
-  color: #d97706;
+  color: var(--color-warn);
 }
 .mpe-hint.is-bad {
-  color: #e11d48;
+  color: var(--color-danger);
 }
 .mpe-hint.is-info {
   color: var(--color-accent);
@@ -774,11 +782,13 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
   justify-content: space-between;
   gap: 8px;
 }
-.mpe-h3 {
+.mpe-h3 {  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 4px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .mpe-row {
   display: flex;
@@ -791,10 +801,10 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
   min-width: 0;
 }
 .mpe-key.is-code {
-  font-size: 13px;
+  font-size: 13.5px;
   padding: 6px 8px;
   border-radius: 8px;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   color: var(--color-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -809,7 +819,7 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
 .mpe-error {
   margin: 12px 0 0;
   font-size: 13.5px;
-  color: #e11d48;
+  color: var(--color-danger);
   line-height: 1.6;
 }
 .mpe-actions {
@@ -818,34 +828,49 @@ defineExpose({ load, applyModel, focusModel, buildPayload })
   gap: 8px;
   margin-top: 14px;
 }
-/* 按钮统一蓝底白字加粗椭圆（用户要求：四个按钮之前是两套观感 —— is-primary 蓝底描边、
-   其余白底灰字，看着不像一组）。 */
 .mpe-btn {
   font: inherit;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 9px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-text);
   cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .mpe-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-surface-subtle);
 }
 .mpe-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
-/* is-primary 现在与基础样式等价（保留类名，避免动模板） */
 .mpe-btn.is-primary {
+  font-weight: 600;
   border-color: transparent;
   background: var(--color-accent);
   color: #ffffff;
 }
-.mpe-btn.is-danger { color: #ffffff; font-weight: 600; border-color: transparent; background: #e11d48; }
+.mpe-btn.is-primary:hover:not(:disabled) {
+  background: var(--color-accent-hover);
+  color: #ffffff;
+}
+.mpe-btn.is-danger {
+  color: var(--color-danger);
+  font-weight: 600;
+  border-color: rgba(190, 18, 60, 0.26);
+  background: var(--color-danger-soft);
+}
+.mpe-btn.is-danger:hover:not(:disabled) {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #ffffff;
+}
 @media (max-width: 860px) {
   .mpe-grid {
     grid-template-columns: minmax(0, 1fr);

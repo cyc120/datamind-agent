@@ -147,36 +147,66 @@ export async function csrf(): Promise<string> {
    所有路径都是相对路径，与服务端同源——`/v1/model/*` 属于敏感读前缀，服务端会做
    同源校验，绝对地址（http://127.0.0.1:8000/...）会被 ORIGIN_NOT_ALLOWED 拒绝。 */
 
-/** 解析错误信封 → 带 `.errorCode` 的 Error。 */
-async function apiError(res: Response, name: string): Promise<Error> {
+export interface DecodedError {
+  message: string
+  /** 服务端的 `error_code`；拿不到时回落成 `HTTP_<status>`（**不是**空串） */
+  code: string
+  status: number
+}
+
+/**
+ * 错误信封 → `{message, code, status}`。**纯函数**，因此四种信封形状可以被直接跑出来。
+ *
+ * 服务端的信封契约是 `{"detail":{"error_code":"…"}}`（见 docs/FRONTEND_VIEWS.md §1.3），
+ * 但同一层还要处理另外三种：FastAPI 自己的 422 数组、字符串 detail、以及**空体/非 JSON**
+ * （被反代截断时就是这样）。四种都要落到「有一条能显示的消息 + 一个能对照日志的码」。
+ *
+ * WHY 单独一个纯函数：这个解码此前被**手抄了三份**（`streamChat` / `modelConfig` /
+ * `testModelConfig`），三份行为各不相同——其中聊天那份遇到 `{detail:{error_code}}` 会把整段
+ * JSON 当成消息显示给用户，并且**丢掉 error_code**（用户看到一坨 JSON，却查不到码）。
+ * 现在只有这一处实现。
+ */
+export function decodeErrorBody(body: unknown, status: number, name: string): DecodedError {
   let message = ''
   let code = ''
-  try {
-    const body = await res.json()
-    const detail = body?.detail
-    if (typeof detail === 'string') {
-      message = detail
-    } else if (Array.isArray(detail)) {
-      // FastAPI 自己的 422：没有 error_code，只有 {loc,msg} 数组，这里拼成人能看懂的一行。
-      code = 'VALIDATION_ERROR'
-      message = detail
-        .map((item: any) => {
-          const loc = Array.isArray(item?.loc) ? item.loc.filter((k: any) => k !== 'body').join('.') : ''
-          const msg = typeof item?.msg === 'string' ? item.msg : JSON.stringify(item)
-          return loc ? `${loc}: ${msg}` : msg
-        })
-        .join('; ')
-    } else if (detail && typeof detail === 'object') {
-      code = typeof detail.error_code === 'string' ? detail.error_code : ''
-      const extra = detail.details != null ? ` ${JSON.stringify(detail.details)}` : ''
-      message = `${code || (typeof detail.message === 'string' ? detail.message : JSON.stringify(detail))}${extra}`
-    }
-  } catch {
-    /* 空体 / 非 JSON（例如被反代截断）：message 留空，下面回落到状态码 */
+  const detail = (body as { detail?: unknown } | null | undefined)?.detail
+  if (typeof detail === 'string') {
+    message = detail
+  } else if (Array.isArray(detail)) {
+    // FastAPI 自己的 422：没有 error_code，只有 {loc,msg} 数组，这里拼成人能看懂的一行。
+    code = 'VALIDATION_ERROR'
+    message = detail
+      .map((item: any) => {
+        const loc = Array.isArray(item?.loc) ? item.loc.filter((k: any) => k !== 'body').join('.') : ''
+        const msg = typeof item?.msg === 'string' ? item.msg : JSON.stringify(item)
+        return loc ? `${loc}: ${msg}` : msg
+      })
+      .join('; ')
+  } else if (detail && typeof detail === 'object') {
+    const shaped = detail as { error_code?: unknown; message?: unknown; details?: unknown }
+    code = typeof shaped.error_code === 'string' ? shaped.error_code : ''
+    const extra = shaped.details != null ? ` ${JSON.stringify(shaped.details)}` : ''
+    message = `${code || (typeof shaped.message === 'string' ? shaped.message : JSON.stringify(detail))}${extra}`
   }
-  const err = new Error(message || `${name} HTTP ${res.status}`)
-  ;(err as any).errorCode = code || `HTTP_${res.status}`
-  ;(err as any).status = res.status
+  return {
+    message: message || `${name} HTTP ${status}`,
+    code: code || `HTTP_${status}`,
+    status,
+  }
+}
+
+/** 解析错误信封 → 带 `.errorCode` 的 Error。**所有**非 2xx 路径都走它。 */
+async function apiError(res: Response, name: string): Promise<Error> {
+  let body: unknown = null
+  try {
+    body = await res.json()
+  } catch {
+    /* 空体 / 非 JSON（例如被反代截断）：message 留空，由 decodeErrorBody 回落到状态码 */
+  }
+  const decoded = decodeErrorBody(body, res.status, name)
+  const err = new Error(decoded.message)
+  ;(err as any).errorCode = decoded.code
+  ;(err as any).status = decoded.status
   return err
 }
 
@@ -215,27 +245,45 @@ export async function me(): Promise<AuthMe> {
   return request<AuthMe>('/v1/auth/me')
 }
 
-/** 流式提问：POST /v1/chat/stream，手动解析 SSE（EventSource 不支持 POST）。 */
+/** 用户主动停止生成时抛出的错误：**不是**服务端失败，界面必须区别对待。 */
+export class ChatAbortedError extends Error {
+  constructor() {
+    super('USER_STOPPED')
+    this.name = 'ChatAbortedError'
+  }
+}
+
+/** 流式提问：POST /v1/chat/stream，手动解析 SSE（EventSource 不支持 POST）。
+ *
+ *  `options.signal` 是「停止生成」的唯一手段：中断这次 HTTP 读取。注意它**只影响本页的接收**，
+ *  服务端那次运行可能仍在继续（运行记录里仍会有它），所以调用方不能把它说成「服务端失败了」。 */
 export async function streamChat(
   payload: ChatPayload,
   onEvent: (ev: TraceEvent) => void,
+  options: { signal?: AbortSignal } = {},
 ): Promise<FinalResult> {
   const token = await csrf()
-  const res = await fetch('/v1/chat/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
-    body: JSON.stringify(payload),
-  })
+  let res: Response
+  try {
+    res = await fetch('/v1/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+      body: JSON.stringify(payload),
+      signal: options.signal,
+    })
+  } catch (e) {
+    // ⚠️ 建立连接阶段的 abort 会**在这里**抛出（fetch 自己拒绝，带着浏览器的英文原文
+    // 「signal is aborted without reason」），并没有走到下面读流的 try/catch。
+    // 用户按「停止生成」时常常正好处在这个阶段（刚点发送 100ms 内），于是那一次主动中断
+    // 被当成「请求没发出去/运行失败」——实测就是这样。所以这里也要翻译成 ChatAbortedError。
+    if (options.signal?.aborted) throw new ChatAbortedError()
+    throw e
+  }
 
   if (!res.ok || !res.body) {
-    let detail = ''
-    try {
-      const j = await res.json()
-      detail = typeof j?.detail === 'string' ? j.detail : JSON.stringify(j)
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail || `HTTP ${res.status}`)
+    // 走统一的信封解码：`{detail:{error_code}}` 会把码带出来（此前这里丢掉码、
+    // 还把整段 JSON 当消息显示给用户）。
+    throw await apiError(res, '/v1/chat/stream')
   }
 
   const reader = res.body.getReader()
@@ -261,20 +309,30 @@ export async function streamChat(
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let idx: number
-    while ((idx = buffer.indexOf('\n\n')) >= 0) {
-      const raw = buffer.slice(0, idx)
-      buffer = buffer.slice(idx + 2)
-      if (raw.trim()) processChunk(raw)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let idx: number
+      while ((idx = buffer.indexOf('\n\n')) >= 0) {
+        const raw = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 2)
+        if (raw.trim()) processChunk(raw)
+      }
     }
+    if (buffer.trim()) processChunk(buffer)
+  } catch (e) {
+    // 用户点了「停止」→ 这次中断是**主动**的，不是服务端失败：换成可识别的错误，
+    // 让界面说「已停止」而不是「运行失败」。
+    if (options.signal?.aborted) throw new ChatAbortedError()
+    throw e
   }
-  if (buffer.trim()) processChunk(buffer)
 
-  if (!final) throw new Error('未收到最终结果（流可能中断）')
+  if (!final) {
+    if (options.signal?.aborted) throw new ChatAbortedError()
+    throw new Error('未收到最终结果（流可能中断）')
+  }
   return final
 }
 
@@ -286,16 +344,7 @@ export async function streamChat(
  */
 export async function modelConfig(): Promise<ModelConfigView> {
   const res = await fetch('/v1/model/config')
-  if (!res.ok) {
-    let detail = ''
-    try {
-      const j = await res.json()
-      detail = typeof j?.detail === 'string' ? j.detail : JSON.stringify(j?.detail ?? j)
-    } catch {
-      /* ignore */
-    }
-    throw new Error(detail || `model/config HTTP ${res.status}`)
-  }
+  if (!res.ok) throw await apiError(res, '/v1/model/config')
   return res.json()
 }
 
@@ -317,19 +366,9 @@ export async function testModelConfig(
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
     body: JSON.stringify(body),
   })
-  if (!res.ok) {
-    let detail = ''
-    try {
-      const j = await res.json()
-      const d = j?.detail
-      detail = typeof d === 'string' ? d : (d?.error_code || d?.message || JSON.stringify(d ?? j))
-    } catch {
-      /* ignore */
-    }
-    const err = new Error(detail || `model/config/test HTTP ${res.status}`)
-    ;(err as any).errorCode = `HTTP_${res.status}`
-    throw err
-  }
+  // 同样走统一解码：服务端给了 error_code 就用它，而不是一律写成 HTTP_<status>
+  // （后者会让 `errorTextFrom` 那类「按码翻译」的表失效）。
+  if (!res.ok) throw await apiError(res, '/v1/model/config/test')
   return res.json()
 }
 
@@ -581,9 +620,14 @@ export async function submitFactApproval(
  */
 function selectionQuery(selection: DocumentSelection): string {
   const search = new URLSearchParams()
-  if (selection.version != null) search.set('expected_version', String(selection.version))
-  if (selection.sha256 != null && selection.sha256 !== '') {
-    search.set('expected_sha256', selection.sha256)
+  const version = selection.version
+  const sha = selection.sha256
+  // 服务端要求两个参数**同时给**：`api.py::_expected_document` 在「只给一个」时直接 422
+  // `DOCUMENT_SELECTION_INVALID`，两个都给但与本头不一致时 409。所以只有两者都有效才钉版本，
+  // 否则一个都不带（退回当前头）——绝不能拼出一个必然被拒的地址。
+  if (version != null && sha != null && sha !== '') {
+    search.set('expected_version', String(version))
+    search.set('expected_sha256', sha)
   }
   const suffix = search.toString()
   return suffix ? `?${suffix}` : ''
@@ -633,13 +677,6 @@ export async function registerAuthorityRule(
   body: AuthorityRuleInput,
 ): Promise<{ rule: AuthorityRule }> {
   return write<{ rule: AuthorityRule }>('/v1/authority/rules', body)
-}
-
-/** 某条规则的激活/撤销事件链（按时间正序）。 */
-export async function authorityRuleEvents(ruleId: string): Promise<{ events: AuthorityEvent[] }> {
-  return request<{ events: AuthorityEvent[] }>(
-    `/v1/authority/rules/${encodeURIComponent(ruleId)}/events`,
-  )
 }
 
 /** 激活/驳回/撤销规则（approver）。创建人不能自己批准；previous_event_id 必须等于链尾。 */
@@ -983,8 +1020,15 @@ function trimOrNull(value?: string | null): string | null {
  * 响应里的 `search` 段会如实声明本次覆盖的字段），界面必须原样呈现这句话，
  * 否则用户会以为搜了正文。空白 `q` 等于不传（沿用 `/v1/sessions` 的语义）。
  */
+export type WikiGetGroup = <T>(path: string, read: () => Promise<T>) => Promise<T>
+
+function wikiRequest<T>(group: WikiGetGroup | undefined, path: string) {
+  return group ? group(path, () => request<T>(path)) : request<T>(path)
+}
+
 export async function listWikiEntries(
   params: WikiEntryListParams = {},
+  group?: WikiGetGroup,
 ): Promise<WikiEnvelope<WikiEntriesData>> {
   const search = new URLSearchParams()
   const q = trimOrNull(params.q)
@@ -1000,7 +1044,7 @@ export async function listWikiEntries(
   if (spaceId != null) search.set('space_id', spaceId)
   search.set('limit', cappedLimit(params.limit, WIKI_PAGE_LIMITS.entries.default, WIKI_PAGE_LIMITS.entries.max))
   if (params.cursor) search.set('cursor', params.cursor)
-  return request<WikiEnvelope<WikiEntriesData>>(`/v1/wiki/entries?${search.toString()}`)
+  return wikiRequest<WikiEnvelope<WikiEntriesData>>(group, `/v1/wiki/entries?${search.toString()}`)
 }
 
 /**
@@ -1017,6 +1061,7 @@ export async function listWikiEntries(
 export async function wikiSpaceGraph(
   spaceId: string,
   params: WikiSpaceGraphParams = {},
+  group?: WikiGetGroup,
 ): Promise<WikiEnvelope<WikiGraphData>> {
   const search = new URLSearchParams()
   const layer = params.layer ?? 'entries'
@@ -1032,8 +1077,9 @@ export async function wikiSpaceGraph(
     if (status != null) search.set('status', status)
   }
   search.set('limit', cappedLimit(params.limit, WIKI_PAGE_LIMITS.graph.default, WIKI_PAGE_LIMITS.graph.max))
+  if (params.restore_pages !== undefined) search.set('restore_pages', String(params.restore_pages))
   if (params.cursor) search.set('cursor', params.cursor)
-  return request<WikiEnvelope<WikiGraphData>>(
+  return wikiRequest<WikiEnvelope<WikiGraphData>>(group,
     `/v1/wiki/spaces/${encodeURIComponent(spaceId)}/graph?${search.toString()}`,
   )
 }
@@ -1048,6 +1094,7 @@ export async function wikiSpaceGraph(
 export async function wikiEntryGraph(
   entryId: string,
   params: WikiEntryGraphParams = {},
+  group?: WikiGetGroup,
 ): Promise<WikiEnvelope<WikiGraphData>> {
   const search = new URLSearchParams()
   const depth = Number.isFinite(params.depth) ? Math.floor(params.depth as number) : 1
@@ -1058,7 +1105,7 @@ export async function wikiEntryGraph(
   )
   search.set('layer', params.layer ?? 'entries')
   search.set('direction', params.direction ?? 'both')
-  return request<WikiEnvelope<WikiGraphData>>(
+  return wikiRequest<WikiEnvelope<WikiGraphData>>(group,
     `/v1/wiki/entries/${encodeURIComponent(entryId)}/graph?${search.toString()}`,
   )
 }
@@ -1073,6 +1120,7 @@ export async function wikiEntryGraph(
 export async function wikiEntryProvenance(
   entryId: string,
   params: WikiProvenanceParams = {},
+  group?: WikiGetGroup,
 ): Promise<WikiEnvelope<WikiProvenanceData>> {
   const search = new URLSearchParams()
   const revisionId = trimOrNull(params.revision_id)
@@ -1084,7 +1132,7 @@ export async function wikiEntryProvenance(
   if (params.cursor) search.set('cursor', params.cursor)
   if (params.layer) search.set('layer', params.layer)
   const suffix = search.toString()
-  return request<WikiEnvelope<WikiProvenanceData>>(
+  return wikiRequest<WikiEnvelope<WikiProvenanceData>>(group,
     `/v1/wiki/entries/${encodeURIComponent(entryId)}/provenance?${suffix}`,
   )
 }

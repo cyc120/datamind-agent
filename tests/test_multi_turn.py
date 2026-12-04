@@ -49,8 +49,8 @@ QUESTION = "2024年一共有多少笔订单？"
 #: byte-level guard: a request without history must still produce these exact prompts.
 PRISTINE_SQL_SYSTEM_SHA = "597d483b5c9fe674e0e853c6c7beaf1b0c4f8d49d20ec44d44bae50465a0ab78"
 PRISTINE_SQL_USER_SHA = "6a09d66fc8c6adf197dffbdc075ea9aa0032614d58aaf26256c0aa5b05ed8e10"
-PRISTINE_RAG_SYSTEM_SHA = "01e7e495bd1a17a8e5ca123a6b8413292a83e9083bc0bba5476223a3430e4b38"
-PRISTINE_RAG_USER_SHA = "f3747952e1c4b3cf9d8dbbcc5e2e675a8aaf1b6ad1ace549fcba46531e18016b"
+PRISTINE_RAG_SYSTEM_SHA = "1425ecefca9851bd0ebbaa25295b0a9fea2e8752c20f39932cc3c76a3581328d"
+PRISTINE_RAG_USER_SHA = "330cde64d35331770ae70fda2a25a8c39681bc93af9a2213e67694ab08d03d85"
 
 HISTORY = [
     {"role": "user", "content": "2024年一共有多少笔订单？"},

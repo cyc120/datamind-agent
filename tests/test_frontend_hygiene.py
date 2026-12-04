@@ -6,6 +6,7 @@
 """
 from pathlib import Path
 import json
+import re
 import shutil
 import subprocess
 import unittest
@@ -47,8 +48,13 @@ class DeliverableHygieneTests(unittest.TestCase):
     # ---------- .gitignore 覆盖 ----------
 
     def test_gitignore_declares_the_runtime_outputs(self):
-        for rule in ('/output/', '*.log', '/reports/project_audit_*'):
+        # 提交 9bfb7cd 起 `/reports/` 整体忽略运行产物，取代了旧的
+        # `/reports/project_audit_*`；旧规则更窄，钉着它只会让文档与规则互相打架。
+        # 所以这里钉当前规则，并**实测**它真的覆盖了运行产物（行为判据，不是字面量）。
+        for rule in ('/output/', '*.log', '/reports/'):
             self.assertIn(rule, self.gitignore, rule)
+        self.assertTrue(git_check_ignore('reports/latest_regression.json'),
+                        '/reports/ 必须真的忽略隔离回归记录')
 
     def test_knowledge_base_pdfs_use_a_manifest_driven_whitelist(self):
         self.assertIn(KB_PDF_IGNORE_RULE, self.gitignore)
@@ -67,14 +73,86 @@ class DeliverableHygieneTests(unittest.TestCase):
 
     @unittest.skipUnless(git_binary(), 'git 未安装')
     def test_gitignore_does_not_hide_tracked_deliverables(self):
-        completed = subprocess.run([git_binary(), 'ls-files', 'output/', 'data/knowledge_base/'],
+        completed = subprocess.run([git_binary(), 'ls-files', 'data/knowledge_base/'],
                                    cwd=str(ROOT), capture_output=True, text=True, timeout=60)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         tracked = completed.stdout.splitlines()
-        self.assertTrue(any(path.startswith('output/pdf/') for path in tracked),
-                        'output/ 下的已跟踪交付物不应被忽略规则影响')
         self.assertIn('data/knowledge_base/manifest.json', tracked)
+        self.assertTrue((ROOT / 'data/industrial_demo/industrial_forms_development_v2.pdf').is_file(),
+                        '工业表单测试夹具 PDF 应位于受版本控制的 data/industrial_demo/ 下')
 
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Vue 单文件组件：用了 vue 的 API 却没导入（tsc 与 vite build 都看不出来）
+# ══════════════════════════════════════════════════════════════════════════
+
+FRONTEND_SRC = ROOT / 'frontend' / 'src'
+
+#: 只检查这些「调用了就会立刻炸」的组合式 API（漏导入 = 运行时 undefined）。
+VUE_APIS = ('computed', 'ref', 'reactive', 'watch', 'watchEffect', 'onMounted',
+            'onBeforeUnmount', 'onUnmounted', 'nextTick', 'provide', 'inject',
+            'toRef', 'toRefs', 'shallowRef', 'markRaw')
+
+
+def missing_vue_imports(source: str) -> list[str]:
+    """`<script setup>` 里用了却没从 'vue' 导入的 API。
+
+    WHY 需要这条判据：仓库没有 `vue-tsc`，而 `tsc --noEmit` **不检查 .vue**、
+    `vite build` 也只转译不检查类型——于是「忘了 import computed」这种错误一路通过
+    build，直到页面在浏览器里白屏。本轮就真实写出来过一处（RunsPage 的 `computed`
+    与 `canRetryList`），所以把它钉成判据。
+    """
+    match = re.search(r'<script setup[^>]*>([\s\S]*?)</script>', source)
+    if not match:
+        return []
+    script = match.group(1)
+    imported: set[str] = set()
+    for block in re.finditer(r"import\s*\{([^}]*)\}\s*from\s*'vue'", script):
+        for name in block.group(1).split(','):
+            alias = name.strip().split(' as ')[-1].strip()
+            if alias:
+                imported.add(alias)
+    missing = []
+    for api in VUE_APIS:
+        # 前面不是标识符字符或点（排除 `obj.computed(` 与 `myref(`），后面必须紧跟左括号
+        if re.search(rf'(?<![\w.]){api}\s*\(', script) and api not in imported:
+            missing.append(api)
+    return missing
+
+
+class VueImportHygieneTests(unittest.TestCase):
+    def test_every_vue_component_imports_the_apis_it_uses(self):
+        offenders = []
+        for path in sorted(FRONTEND_SRC.rglob('*.vue')):
+            missing = missing_vue_imports(path.read_text(encoding='utf-8', errors='replace'))
+            if missing:
+                offenders.append(f'{path.relative_to(FRONTEND_SRC)}: {", ".join(missing)}')
+        self.assertEqual(
+            offenders, [],
+            '以下组件用了 vue 的 API 却没有导入（tsc 与 build 都不会报，运行时才炸）：\n  '
+            + '\n  '.join(offenders))
+
+    def test_the_check_is_not_vacuous(self):
+        # 把一个已知会炸的形状喂给同一个函数：必须报出来，否则这条判据只是摆设。
+        broken = ("<script setup lang=\"ts\">\n"
+                  "import { ref } from 'vue'\n"
+                  "const a = ref(1)\n"
+                  "const b = computed(() => a.value)\n"
+                  "const c = nextTick(() => {})\n"
+                  "</script>\n<template><div>{{ b }}</div></template>\n")
+        self.assertEqual(missing_vue_imports(broken), ['computed', 'nextTick'])
+        healthy = ("<script setup lang=\"ts\">\n"
+                   "import { computed, nextTick, ref } from 'vue'\n"
+                   "const a = ref(1)\n"
+                   "const b = computed(() => a.value)\n"
+                   "nextTick(() => {})\n"
+                   "</script>\n")
+        self.assertEqual(missing_vue_imports(healthy), [])
+        # 成员访问不算（`obj.computed(` 不是 vue 的 computed）
+        self.assertEqual(missing_vue_imports(
+            "<script setup lang=\"ts\">\nimport { ref } from 'vue'\n"
+            "const s = { computed: () => 1 }\nconst x = s.computed(() => 1)\n</script>\n"), [])

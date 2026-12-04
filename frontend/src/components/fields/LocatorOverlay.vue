@@ -11,6 +11,7 @@
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { pageImageUrl } from '../../api/client'
+import type { DocumentSelection } from '../../api/types'
 import {
   locatorRefusalLabel,
   locatorVerdict,
@@ -25,6 +26,9 @@ const props = defineProps<{
   refs: EvidenceRefLike[]
   /** 用户点击的那一条（浮层的焦点） */
   focusIndex: number
+  /** 该事实所属的版本/源哈希。给上就**钉住**这一版：页面图按登记版本索取，
+   *  版本与当前头不一致时服务端返回 409，而不是把另一版当成本次证据展示。 */
+  selection?: DocumentSelection | null
 }>()
 
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -72,12 +76,14 @@ const viewBox = computed(() => {
 })
 
 const imageUrl = computed(() =>
-  pageNo.value === null ? '' : pageImageUrl(props.documentId, pageNo.value),
+  pageNo.value === null ? '' : pageImageUrl(props.documentId, pageNo.value, props.selection ?? {}),
 )
 
 /**
- * 页面图加载失败（例如 SOURCE_PAGE_UNAVAILABLE / 图片未渲染）必须显式说出，
- * 不能留一片空白让用户以为「这一页本来就是空的」——那等于伪造了「没有证据」。
+ * 页面图加载失败（例如 SOURCE_PAGE_UNAVAILABLE / 图片未渲染 / 该版本已不是当前头而被 409 拒）
+ * 必须显式说出，不能留一片空白让用户以为「这一页本来就是空的」——那等于伪造了「没有证据」。
+ * `<img>` 的失败事件**不暴露状态码**，所以这里不猜是哪一种：把三种可能都列出来，
+ * 并说明唯一确定的事实（图上没有画任何框）。
  */
 const imageError = ref(false)
 watch(imageUrl, () => {
@@ -132,8 +138,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
         <template v-else>
           <p v-if="imageError" class="fo-error" data-testid="fields-locator-image-error">
-            第 {{ pageNo }} 页的页面图没有加载出来（服务端可能返回了页面图不可用）。
-            图上没有画任何框，说明这次定位没有得到证明，不代表这一段原文不存在。
+            第 {{ pageNo }} 页的页面图没有加载出来。本页是按这条事实所属的版本索取的
+            （带 expected_version / expected_sha256），所以可能是：该版本已不是文档的当前头、
+            页面图不可用、或图片尚未渲染。图上没有画任何框，说明这次定位没有得到证明，
+            不代表这一段原文不存在。
           </p>
           <div v-else class="fo-frame">
             <img class="fo-img" :src="imageUrl" :alt="`第 ${pageNo} 页`" @error="imageError = true" />
@@ -215,93 +223,102 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(15, 23, 42, 0.38);
+  backdrop-filter: blur(4px);
 }
 .fo-panel {
   width: min(880px, 100%);
   max-height: 88vh;
   overflow-y: auto;
-  background: #ffffff;
+  background: var(--color-panel);
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  padding: 16px 18px 20px;
-  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+  border-radius: 16px;
+  padding: 18px 20px 22px;
+  box-shadow: var(--shadow-popover);
 }
 .fo-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
-/* 弹层标题与其它页统一：蓝色、15px、600 */
 .fo-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .fo-page {
-  font-size: 13.5px;
-  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--color-muted);
 }
 .fo-page.is-bad {
-  color: #d97706;
+  color: var(--color-warn);
 }
-/* 「关闭」：与其它按钮统一成蓝底白字加粗椭圆（原来是白底细描边） */
+/* 弹窗关闭键采用克制白底细描边，避免与主操作争抢视觉焦点 */
 .fo-close {
   margin-left: auto;
   font: inherit;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 5px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .fo-close:hover {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .fo-focus {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 0 0 10px;
-  font-size: 14px;
+  margin: 0 0 12px;
+  font-size: 13.5px;
   color: var(--color-body);
 }
 .fo-focus-role {
   font-weight: 600;
-}
-.fo-focus-field {
   color: var(--color-text);
 }
+.fo-focus-field {
+  color: var(--color-muted);
+}
 .fo-focus-value {
+  font-family: var(--font-mono);
   color: var(--color-text);
 }
 .fo-ok {
-  font-size: 13px;
-  color: #16a34a;
-  border: 1px solid rgba(22, 163, 74, 0.35);
-  background: rgba(22, 163, 74, 0.08);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-ok);
+  border: 1px solid rgba(21, 128, 61, 0.22);
+  background: var(--color-ok-soft);
   border-radius: 999px;
-  padding: 2px 8px;
+  padding: 2px 9px;
 }
 .fo-bad {
-  font-size: 13px;
-  color: #ffffff; font-weight: 600;
-  border: 1px solid transparent;
-  background: #d97706;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-warn);
+  border: 1px solid rgba(180, 83, 9, 0.24);
+  background: var(--color-warn-soft);
   border-radius: 999px;
-  padding: 2px 8px;
+  padding: 2px 9px;
 }
 .fo-canvas {
   border: 1px solid var(--color-line);
   border-radius: 12px;
-  background: var(--color-ink);
-  padding: 8px;
+  background: var(--color-surface-subtle);
+  padding: 10px;
 }
 .fo-frame {
   position: relative;
@@ -311,7 +328,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 /* SVG 覆盖层与图片同尺寸：viewBox 用 PDF 点，preserveAspectRatio=none 让点坐标
    线性映射到显示尺寸，无需也不允许任何手工缩放。 */
@@ -325,28 +342,28 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .fo-error {
   margin: 0;
   padding: 14px 12px;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.7;
 }
 .fo-empty {
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .fo-error {
-  color: #e11d48;
+  color: var(--color-danger);
 }
 .fo-legend,
 .fo-refused {
   list-style: none;
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 .fo-legend-item,
 .fo-refused-item {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   font-size: 13.5px;
   color: var(--color-body);
@@ -354,21 +371,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .fo-swatch {
   width: 10px;
   height: 10px;
-  border-radius: 2px;
+  border-radius: 3px;
   flex-shrink: 0;
 }
 .fo-legend-text {
   min-width: 0;
 }
-/* 图例里「定位框」标记：蓝底白字加粗椭圆（原来是灰字描边） */
 .fo-legend-focus {
   margin-left: auto;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: #ffffff;
-  border: 1px solid transparent;
+  color: var(--color-accent);
+  border: 1px solid rgba(29, 78, 216, 0.22);
   border-radius: 999px;
-  background: var(--color-accent);
+  background: var(--color-accent-soft);
   padding: 1px 8px;
 }
 .fo-refused-role {
@@ -377,13 +393,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   color: var(--color-muted);
 }
 .fo-refused-text {
-  color: #d97706;
+  color: var(--color-warn);
   line-height: 1.6;
 }
 .fo-note {
   margin: 12px 0 0;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 </style>

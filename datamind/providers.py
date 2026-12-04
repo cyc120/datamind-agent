@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 
@@ -105,6 +106,65 @@ def parse_chat_text(protocol: str, data: dict, *, allow_reasoning: bool = False)
     return (message.get("reasoning_content") or "").strip() if allow_reasoning else ""
 
 
+def reply_diagnostics(protocol: str, data: dict) -> dict:
+    """Wire-level facts about one upstream reply, safe to persist in a run trace.
+
+    只记录计数、标志与上游的结束原因，**不含**提示词、答案或思维链文本。之所以需要它：
+    ``MODEL_EMPTY_RESPONSE`` 与「解析不出 JSON」在 trace 里长得一样，但「被 max_tokens
+    截断」和「正文为空、内容都在 reasoning_content」的处置方式完全不同——没有结束原因和
+    这两个长度，事后再看只能猜。
+    """
+    if protocol == ANTHROPIC:
+        blocks = data.get("content") or []
+        usage = data.get("usage") or {}
+        diag = {"stop_reason": data.get("stop_reason"),
+                "input_tokens": usage.get("input_tokens"),
+                "output_tokens": usage.get("output_tokens"),
+                "content_chars": sum(len(str(block.get("text") or "")) for block in blocks
+                                     if isinstance(block, dict)),
+                "reasoning_chars": 0}
+    else:
+        choices = data.get("choices") or []
+        choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+        message = choice.get("message") or {}
+        usage = data.get("usage") or {}
+        details = usage.get("completion_tokens_details") or {}
+        diag = {"finish_reason": choice.get("finish_reason"),
+                "prompt_tokens": usage.get("prompt_tokens"),
+                "completion_tokens": usage.get("completion_tokens"),
+                "reasoning_tokens": details.get("reasoning_tokens"),
+                "content_chars": len(message.get("content") or ""),
+                "reasoning_chars": len(message.get("reasoning_content") or "")}
+    diag["truncated"] = diag.get("finish_reason") == "length" or diag.get("stop_reason") == "max_tokens"
+    diag["model"] = data.get("model")
+    return diag
+
+
+def model_error(reply: dict, fallback: str = "MODEL_UNAVAILABLE") -> RuntimeError:
+    """A failed reply as a ``RuntimeError`` that still carries its diagnostics.
+
+    ``rag_engine`` / ``sql_engine`` 把这个错误码一路抛到 run trace；在这里把线上事实附上，
+    才能让一次 ``MODEL_EMPTY_RESPONSE`` 从死胡同变成可诊断事件。
+    """
+    exc = RuntimeError(reply.get("error_code") or fallback)
+    if reply.get("diagnostics"):
+        exc.diagnostics = reply["diagnostics"]
+    return exc
+
+
+def with_reply_diagnostics(exc: Exception, reply: dict) -> Exception:
+    """Attach a reply's diagnostics to a parse error raised from that same reply."""
+    if reply.get("diagnostics"):
+        exc.diagnostics = reply["diagnostics"]
+    return exc
+
+
+def diagnostics_of(exc: BaseException) -> dict:
+    """``{"diagnostics": {...}}`` for one attempt record, ``{}`` when unavailable."""
+    diagnostics = getattr(exc, "diagnostics", None)
+    return {"diagnostics": diagnostics} if diagnostics else {}
+
+
 def parse_models(data: dict) -> list[str]:
     return sorted(str(item.get("id")) for item in (data.get("data") or [])
                   if isinstance(item, dict) and item.get("id"))
@@ -164,6 +224,13 @@ def make_client(url: str, profile: dict, timeout: float) -> httpx.Client:
 
     本机地址必须直连，否则 localhost 网关会被塞进系统代理导致挂起或 502；
     远端地址仍尊重系统/环境代理，也可以用 profile 里的 proxy 显式指定。
+
+    环境代理**对 httpx 不可用**时退化为直连（见下方 except）：例如
+    `ALL_PROXY=socks5://…` 而 venv 未安装 `socksio`，或 `NO_PROXY` 里写成带方括号的
+    `[::1]`（httpx 会把它拼成 `all://*[::1]`，netloc 被误拆出端口 `1]`）。这两种情况
+    都在 `httpx.Client(...)` 构造挂载表时就抛错，而**不是**等到选中该代理才失败，
+    因此不兜底会让每一次远端模型调用都整体 500——哪怕目标域名本来就在 NO_PROXY 的
+    直连列表里（`api.deepseek.com` 就是如此）。
     """
     limits = httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT, timeout))
     # The direct-to-local rule wins over every proxy source, including one configured
@@ -174,7 +241,11 @@ def make_client(url: str, profile: dict, timeout: float) -> httpx.Client:
     proxy = (profile.get("proxy") or "").strip()
     if proxy:
         return httpx.Client(timeout=limits, follow_redirects=True, proxy=proxy, trust_env=False)
-    return httpx.Client(timeout=limits, follow_redirects=True)
+    try:
+        return httpx.Client(timeout=limits, follow_redirects=True)
+    except (ImportError, httpx.InvalidURL) as exc:
+        logging.warning("环境代理不可用，本次请求改直连：%s", exc)
+        return httpx.Client(timeout=limits, follow_redirects=True, trust_env=False)
 
 
 def _request(profile: dict, resource: str, *, payload: dict | None = None,
@@ -221,12 +292,20 @@ def chat(profile: dict, system: str | None, user: str, *, timeout: float | None 
         return {"ok": False, "error_code": code, "message": message, "elapsed_ms": elapsed,
                 "model": profile.get("model"), "protocol": profile.get("protocol") or OPENAI}
     protocol = profile.get("protocol") or OPENAI
-    text = parse_chat_text(protocol, data or {}, allow_reasoning=allow_reasoning)
+    data = data or {}
+    diagnostics = reply_diagnostics(protocol, data)
+    if diagnostics["truncated"]:
+        logging.warning("上游响应被截断：finish=%s completion_tokens=%s",
+                        diagnostics.get("finish_reason") or diagnostics.get("stop_reason"),
+                        diagnostics.get("completion_tokens") or diagnostics.get("output_tokens"))
+    text = parse_chat_text(protocol, data, allow_reasoning=allow_reasoning)
     if not text:
+        logging.warning("上游未返回可用正文：%s", diagnostics)
         return {"ok": False, "error_code": "MODEL_EMPTY_RESPONSE", "message": "上游返回了空内容",
-                "elapsed_ms": elapsed, "model": profile.get("model"), "protocol": protocol}
-    return {"ok": True, "text": text, "model": (data or {}).get("model") or profile.get("model"),
-            "elapsed_ms": elapsed, "protocol": protocol}
+                "elapsed_ms": elapsed, "model": profile.get("model"), "protocol": protocol,
+                "diagnostics": diagnostics}
+    return {"ok": True, "text": text, "model": data.get("model") or profile.get("model"),
+            "elapsed_ms": elapsed, "protocol": protocol, "diagnostics": diagnostics}
 
 
 def test_chat(profile: dict, *, timeout: float | None = None) -> dict:

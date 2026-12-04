@@ -89,7 +89,7 @@ function gateStatusText(status?: string | null): string {
   border: 1px solid var(--color-line);
   border-radius: 12px;
   padding: 10px 12px;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   margin-bottom: 12px;
 }
 .cad-gate-line {
@@ -106,29 +106,36 @@ function gateStatusText(status?: string | null): string {
   color: var(--color-text);
 }
 .cad-gate-status {
-  padding: 1px 8px;
+  padding: 1px 9px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: 13.5px;
+  font-weight: 500;
   border: 1px solid var(--color-line);
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
 }
 .cad-gate-status.cad-is-ready {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  color: var(--color-ok);
+  font-weight: 600;
+  border-color: rgba(21, 128, 61, 0.22);
+  background: var(--color-ok-soft);
 }
 .cad-gate-status.cad-is-blocked {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: #d97706;
+  color: var(--color-warn);
+  font-weight: 600;
+  border-color: rgba(180, 83, 9, 0.24);
+  background: var(--color-warn-soft);
 }
 .cad-gate-count {
   color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .cad-gate-reason {
   margin: 8px 0 0;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #b45309;
+  color: var(--color-warn);
 }
 .cad-gate-cols {
   display: grid;
@@ -136,12 +143,11 @@ function gateStatusText(status?: string | null): string {
   gap: 12px;
   margin-top: 10px;
 }
-/* 两列小标题与其它页统一：蓝色、15px、600（原来是 13.5px 灰黑） */
 .cad-gate-col h4 {
   margin: 0 0 6px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .cad-gate-list {
   list-style: none;
@@ -161,14 +167,14 @@ function gateStatusText(status?: string | null): string {
   border: 1px solid var(--color-line);
 }
 .cad-gate-meta {
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.6;
   color: var(--color-text);
   word-break: break-word;
 }
 .cad-gate-foot {
   margin: 6px 0 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-text);
   line-height: 1.6;
 }
@@ -179,9 +185,9 @@ function gateStatusText(status?: string | null): string {
   color: var(--color-text);
 }
 .cad-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: rgba(15, 23, 42, 0.06);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
   color: var(--color-text);

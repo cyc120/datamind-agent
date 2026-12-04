@@ -753,21 +753,6 @@ def fingerprint(value) -> str:
     return digest64(str(value))[:12]
 
 
-def jsonable(value):
-    """`canonical_json` 的再导出：worker 打印任务行时用同一种序列化。"""
-    return canonical_json(value)
-
-
-def ordered_unique(values: Iterable) -> list:
-    """保序去重（调试输出用）。"""
-    seen, out = set(), []
-    for value in values:
-        if value not in seen:
-            seen.add(value)
-            out.append(value)
-    return out
-
-
 # ---------------------------------------------------------------------------
 # 3. 纯逻辑 + 读路径：worker 用谁的身份开工
 # ---------------------------------------------------------------------------
@@ -931,11 +916,6 @@ def resolve_identity(cur, job, *, session_token=None, allow_demo=None) -> dict:
         'owner %s has no live session and the loopback demo identity does not apply; '
         'pass --session-token (or DATAMIND_WIKI_WORKER_SESSION) with a session of that owner'
         % owner_id)
-
-
-def claim_ids_for(plan: DraftPlan) -> dict:
-    """`{evidence_id: claim_id}`（`plan.claim_ids` 的只读视图，便于调试输出）。"""
-    return dict(plan.claim_ids)
 
 
 # ---------------------------------------------------------------------------
@@ -1251,15 +1231,15 @@ __all__ = ['BODY_EVIDENCE_LINES', 'BODY_MAX_CHARS', 'DEMO_OWNER_ID', 'DETAIL_MAX
            'LOOPBACK_API_URL', 'LOOPBACK_PROBE_TIMEOUT', 'NODES_READ_LIMIT',
            'TABLE_PREVIEW_ROWS', 'TEMPLATE_VERSION',
            'TERMINAL_STATES', 'app_dsn', 'append_plan', 'body_markdown', 'build_draft',
-           'builder_for', 'claim_error_verdict', 'claim_id_of', 'claim_ids_for',
+           'builder_for', 'claim_error_verdict', 'claim_id_of',
            'compact_markers', 'current_session_token', 'demo_identity_ok', 'draft_relations',
            'evidence_params', 'evidence_where', 'excerpt_table',
            'failure_detail',
-           'fingerprint', 'host_is_loopback', 'is_terminal', 'job_identity', 'jsonable',
+           'fingerprint', 'host_is_loopback', 'is_terminal', 'job_identity',
            'live_session_identity', 'load_conclusion_claims', 'load_edges', 'load_nodes',
            'load_run', 'markdown_table', 'mode_text', 'node_selected',
            'normalize_error_code',
-           'ordered_unique', 'persist_draft', 'plan_for_job', 'provenance_link_id', 'queued_sql',
+           'persist_draft', 'plan_for_job', 'provenance_link_id', 'queued_sql',
            'resolve_identity', 'resolved_citations', 'result_of', 'revision_base_for',
            'safe_slug', 'source_label',
            'select_candidate', 'select_queued', 'selection_filter', 'token_hash', 'worker_name']

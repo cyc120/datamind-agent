@@ -49,7 +49,6 @@ AUTO_TITLE_LIMIT = 40
 TITLE_MAX = 200
 #: 搜索词长度上限。
 QUERY_MAX = 200
-LIMIT_DEFAULT = 20
 LIMIT_MAX = 50
 OFFSET_MAX = 10000
 #: SQL 的 LIKE ESCAPE 字符；拼进 SQL 时是单反斜杠，见 _search_pattern。

@@ -31,7 +31,7 @@ class BuiltinDeclarationTests(unittest.TestCase):
         # `measurement-json` is the one display name that is not a registered contract
         # adapter (G10): a measurement record is parsed by `datamind.cad_dimensions`.
         self.assertEqual(names, [ingest._PDF_ADAPTER, ingest.OHR_ADAPTER, *sorted(office.ADAPTERS),
-                                 'dxf-native', 'measurement-json'])
+                                 'image-native', 'dxf-native', 'measurement-json'])
 
     def test_the_pdf_manifest_declares_the_adapter_capability_set(self):
         pdf = builtin_manifests()[0]
@@ -79,13 +79,14 @@ class DefaultContextTests(unittest.TestCase):
         self.assertIsInstance(ctx.parser.list(), tuple)
         self.assertEqual([manifest.name for manifest in ctx.parser.list()],
                          ['pdf-native', 'ohr-bench-json', 'docx-native', 'pptx-native',
-                          'xlsx-native', 'dxf-native', 'measurement-json'])
+                          'xlsx-native', 'image-native', 'dxf-native', 'measurement-json'])
         self.assertEqual(ctx.parser.capabilities(),
                          {'pdf-native': ('native_text', 'pixel_ocr', 'tables', 'formula'),
                           'ohr-bench-json': ('native_text',),
                           'docx-native': ('text', 'headings', 'tables'),
                           'pptx-native': ('text', 'slides'),
                           'xlsx-native': ('text', 'sheet_rows', 'cached_values'),
+                          'image-native': ('pixel_ocr', 'tables'),
                           'dxf-native': ('entities', 'text', 'layers', 'dimensions', 'blocks',
                                          'arcs', 'polylines', 'mtext', 'native_dimensions'),
                           'measurement-json': ('measurement_json',)})
@@ -102,10 +103,15 @@ class DefaultContextTests(unittest.TestCase):
             self.assertEqual(parser.lookup(media_type).name, name)
         self.assertEqual(parser.lookup(contract.DXF_MEDIA_TYPE).name, 'dxf-native')
         for extension, name in (('.docx', 'docx-native'), ('.pptx', 'pptx-native'),
-                                ('.xlsx', 'xlsx-native'), ('.dxf', 'dxf-native')):
+                                ('.xlsx', 'xlsx-native'), ('.png', 'image-native'),
+                                ('.jpg', 'image-native'), ('.jpeg', 'image-native'),
+                                ('.tif', 'image-native'), ('.tiff', 'image-native'),
+                                ('.bmp', 'image-native'), ('.webp', 'image-native'),
+                                ('.gif', 'image-native'), ('.dxf', 'dxf-native')):
             self.assertEqual(parser.lookup_by_extension(extension).name, name)
         self.assertEqual(parser.known_extensions(),
-                         ('.docx', '.dxf', '.json', '.pdf', '.pptx', '.xlsx'))
+                         ('.bmp', '.docx', '.dxf', '.gif', '.jpeg', '.jpg', '.json', '.pdf',
+                          '.png', '.pptx', '.tif', '.tiff', '.webp', '.xlsx'))
 
     def test_loader_references_stay_strings(self):
         for manifest in default_context().parser.list():
@@ -119,7 +125,8 @@ class StdlibOnlyTests(unittest.TestCase):
                 'plugins.builtin_manifests(); '
                 '[(m.name, m.capabilities) for m in plugins.default_context().parser.list()]; '
                 'banned = {"pymupdf", "qdrant_client", "ingestion.ingest", '
-                '"ingestion.office", "ingestion.cad_adapter", "docx", "ezdxf"}; '
+                '"ingestion.office", "ingestion.cad_adapter", "ingestion.image_adapter", '
+                '"ingestion.ocr", "cv2", "docx", "ezdxf"}; '
                 'print(",".join(sorted(banned & set(sys.modules))))')
         result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
                                 cwd=str(ROOT), env=dict(os.environ, PYTHONPATH=str(ROOT)))

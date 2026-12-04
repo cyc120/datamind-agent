@@ -32,9 +32,9 @@ SHA_A = 'a' * 64
 SHA_B = 'b' * 64
 FIELDS = list(binding_mod.BINDING_FIELDS)
 
-# Captured at the baseline commit e4e2ebf (system prompt + "\n" + user prompt).
+# Captured at baseline (SQL) and rag-v4-ocr-provenance (RAG): system prompt + "\n" + user prompt.
 SQL_PROMPT_SHA = 'eba77c041a7f0fbcf8caf528069a2ac3bcff68f7f7083cd5da19f95ca22de014'
-RAG_PROMPT_SHA = 'a39c43a5898bb80735a7acb5281c8af082a33b6f7558ea57c2c103e6557ad9a5'
+RAG_PROMPT_SHA = 'b6fdc52aac25cfc6043b91ff51a74cfd450edeae91791350bedf3ededa90d894'
 SQL_KEYS = {'answer', 'confidence_level', 'error_code', 'run_id', 'sql_result', 'status', 'turns_used'}
 SQL_RESULT_KEYS = {'attempts', 'columns', 'elapsed_ms', 'executed', 'prompt_version', 'query_frame',
                    'row_count', 'rows', 'semantically_verified', 'source_id', 'source_snapshot_id',

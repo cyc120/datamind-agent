@@ -112,7 +112,7 @@ class IndustrialFormAPIIntegrationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from ingestion.ingest import parse_pdf
-        cls.source=ROOT/'output/pdf/industrial_forms_development_v2.pdf'
+        cls.source=ROOT/'data/industrial_demo/industrial_forms_development_v2.pdf'
         cls.source_blocks=[b for b in parse_pdf(cls.source,'compact-integration-fixture')[0] if b['page_no']==1]
 
     def setUp(self):

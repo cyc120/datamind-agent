@@ -7,6 +7,9 @@ import sys
 import types
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from datamind.cache_paths import model_dir
+
 def main():
     # Load only the pinned formula adapter. RapidDoc's root imports unrelated Office/LLM backends.
     root = distribution("rapid-doc").locate_file("rapid_doc")
@@ -15,7 +18,7 @@ def main():
         module.__path__ = [str(root / relative)]
         sys.modules[name] = module
     from rapid_doc.model.formula.rapid_formula_self import RapidFormula, RapidFormulaInput, ModelType
-    model_path = Path(__file__).resolve().parents[1] / ".cache/formula_models/pp_formulanet_plus_m.onnx"
+    model_path = model_dir("formula_models") / "pp_formulanet_plus_m.onnx"
     digest = hashlib.sha256(model_path.read_bytes()).hexdigest()
     if digest != "71b6d389cf7b857e45252a4b98cfced1a3ffca7bf24d9497d02d052a41d9493b":
         raise ValueError("FORMULA_MODEL_HASH_MISMATCH")

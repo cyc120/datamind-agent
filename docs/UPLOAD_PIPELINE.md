@@ -54,8 +54,16 @@ Content-Type: application/octet-stream
 | `.pptx` | `application/vnd.openxmlformats-officedocument.presentationml.presentation` | 16 MiB |
 | `.xlsx` | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` | 16 MiB |
 | `.pdf` | `application/pdf` | 32 MiB |
+| `.png` `.jpg` `.jpeg` `.bmp` `.webp` `.gif` | `image/png` / `image/jpeg` / `image/bmp` / `image/webp` / `image/gif` | 16 MiB |
+| `.tif` `.tiff` | `image/tiff` | 32 MiB |
 
 `.dwg` 属于**已知但不可处理**类型：本仓库没有 DWG 转换器。
+
+图片后缀由 `image-native` 插件声明（`ingestion/plugins/image_plugin.py`），解析后落入同一份
+契约表与同一条切块/向量路径，定位类型是 `image_region`（**图片自身像素**，`unit='px'`）。
+上限表 `datamind/file_uploads.py::UPLOAD_LIMITS` 与前端 `uploadHonesty.ts::SIZE_LIMITS` 必须一致；
+图片的 TIFF 上限高于其它图片，是因为未压缩扫描件本来就更大。字节上限**不限制解码规模**，
+真正的像素上限是 `ingestion/ocr.py::MAX_IMAGE_PIXELS`（超出即 `IMAGE_PIXELS_EXCEEDED`）。
 
 ### 成功：201
 
@@ -65,6 +73,8 @@ Content-Type: application/octet-stream
   "job_id": "job-<40 hex>",
   "filename": "dev-mm.dxf",
   "media_type": "image/vnd.dxf",
+  "media_type_detected": "image/vnd.dxf",
+  "recognition_state": "matched",
   "status": "queued",
   "review_required": true
 }
@@ -73,6 +83,10 @@ Content-Type: application/octet-stream
 - `upload_id` / `job_id` / `document_id` 都是**内容寻址**：由暂存字节的 SHA-256 派生。
   同一份字节重复上传是**幂等**的——返回同一 `upload_id`，复核门重新打开
   （`needs_review=true`、`status='parsing'`）。不同文件名/来源的同一份字节仍映射到同一条记录。
+- `media_type` 是按后缀**声明**的类型，`media_type_detected` 是按签名**实际**读出的类型，
+  `recognition_state` 说明两者关系（取值同 §2）。识别在暂存后立刻完成，所以**上传当刻**就能发现
+  「内容与扩展名不符」（`mismatch`），不必等到解析波次失败；`no_signature`（JSON/纯文本没有签名）
+  不是不符。
 - `status` 是**该 job 当前的真实队列状态**（不总是 `queued`）：见下方「重传规则」。
 - `review_required` 恒为 `true`：解析成功也**默认不可检索**，必须显式 approve；且 approve
   只是必要条件——是否可检索由 §2 的 `searchable` 派生判定给出。
@@ -148,6 +162,8 @@ GET /v1/uploads?status=&media_type=&since=&limit=
       "document_id": "doc-upload-...",
       "filename": "demo-diameter.json",
       "media_type": "application/json",
+      "media_type_detected": "application/octet-stream",
+      "recognition_state": "no_signature",
       "provenance": "synthetic_demo",
       "status": "partial_failure",
       "created_at": "2026-10-08T20:20:54.793442+08:00",
@@ -156,6 +172,9 @@ GET /v1/uploads?status=&media_type=&since=&limit=
       "searchable": false,
       "index_state": "not_approved",
       "index_note": "UPLOAD_NOT_APPROVED",
+      "index_error_code": null,
+      "index_cleanup_error_code": null,
+      "vector_index": "deferred",
       "block_count": 0,
       "locator_count": 0,
       "unsupported_features": ["locator_unavailable"]
@@ -166,7 +185,24 @@ GET /v1/uploads?status=&media_type=&since=&limit=
 }
 ```
 
-列表项字段集**不变**（`worker` 是响应顶层的新字段，不是列表项字段）。
+列表项与详情共用同一投影（`_item`）：`media_type` 是适配器按后缀**声明**的类型、
+`media_type_detected` 是前导 1 KiB 字节**实际**读出的签名类型、`recognition_state` 说明两者
+关系。取值只有五个：`matched`（一致）、`mismatch`（内容与扩展名不符）、`no_signature`
+（没有可识别的签名，例如 JSON/纯文本——这是**预期**结果，不是不符）、`unreadable`
+（读不到字节）、`unknown`（服务端没有声明类型可比较）。`application/octet-stream` 只表示
+「没有已知签名」，**不得**渲染成「识别失败」。（历史行没有这两个字段时返回 `null` = 未知，
+不猜；界面把它说成「未知」而不是「一致」。）这些历史行可以用
+`.venv/bin/python scripts/backfill_upload_recognition.py` 从**仍然存在的暂存源文件**回填：
+默认 dry-run，只写 `quality_detail.upload` 的这两个键，源文件缺失或不可读的行如实计入
+`missing_source`/`unreadable` 而保持未知，重复执行不改动任何东西。**索引事实 `vector_index`
+也在列表项里**，
+不是一个只有打开详情才看得到的字段：`approve` 在 `vector_index='pending'` 时一律 409
+（见 §4），列表客户端必须能区分「正在建立」（应当等待）与「建索引失败」（可以复核并如实
+得到 `indexed=false`），否则刷新过列表的界面只能给出一个必然被拒绝的按钮。
+
+`recognition_state='mismatch'` 时，列表行/本批上传行**必须同时说出声明的与识别到的两个类型**
+（`frontend/src/components/files/FilesUploadRow.vue`）：只说其中一个会让人猜错该改哪一边。
+本批上传行用 §1 的 201 字段在上传当刻提示，列表行用列表项的字段，两处是服务端同一条记录。
 
 ### `worker` 字段（心跳，本版新增，审查 5.1）
 
@@ -402,20 +438,25 @@ R05 的症状。
 
 | 值 | 含义 |
 | --- | --- |
+| `pending` | 本代解析已提交，索引仍在建立；此时不能复核发布 |
 | `embedded` | 解析波次已写入该文档的 `chunks` 行与 Qdrant 向量 |
-| `failed` | 尝试建索引但失败（`index_error_code` 非空）；没有可用索引 |
+| `failed` | 尝试建索引但失败（`index_error_code` 非空）；当前代没有可用索引，即使旧切片仍在库中也不可发布 |
 | `deferred` | 没有可索引的内容（无契约块或切不出切片），未尝试建索引 |
 
-- 建索引由 `ingestion/upload_index.py::index_document` 完成，与知识库摄取
-  （`ingestion/ingest.py::publish_document`）共用同一发布顺序协议（F10）：
-  ① 先置不可检索态并 commit → ② Qdrant `delete(document_id)` + `upsert` →
-  ③ 写 `chunks` 元数据并 commit。任一步失败都停在不可检索态，绝不出现
-  「旧文本 + 新向量」或「新文本 + 无向量」被读者看到。
+- 建索引由 `ingestion/upload_index.py::index_document` 完成：同文档索引会话使用独立锁；
+  每次写入都生成唯一切片和向量 ID，先写 Qdrant，再在数据库行锁下复核代次并提交
+  `chunks`，之后按旧向量的**确切 ID**清理，不再按文档 ID 批量删除。新代不可用时不能用
+  旧切片通过复核。Qdrant 与数据库没有共同事务：超时或清理失败可能留下孤儿向量；检索器
+  在 Qdrant 返回 top-k **之前**，按数据库当前授权可见的切片 ID 过滤，防止孤儿挤占结果。
 - 建索引**不发布**文档：资产保持 `needs_review=TRUE`、`status='parsed'`；只有
   `approve` 才可能把它置为 `indexed`，且**仅当 `chunks>0`**。
-- 索引在**领取代次栅栏**内写：`ingest_job_claims.attempt` 是只增不减的代次计数，
-  被更新代次超越的旧代次不会写入任何向量或切片（`index_state='superseded'`，
-  只在管道内部可见，不落库）。
+- `pending` 会**自行结束**（worker 建完索引后由 `embedded`/`failed`/`deferred` 取代），
+  所以消费方在读到 `pending` 后重读即可，不需要（也不该）重新上传；但重读必须**有界**：
+  `GET /v1/uploads` 不推进任何东西，处理器未运行时轮询只是空转。参考实现（本仓库前端）：
+  每 1.5 秒重读一次、上限 40 次、`worker.alive=false` 且非心跳读取失败时立即停并如实说明。
+- 索引报告受**领取代次栅栏**保护：`ingest_job_claims.attempt` 是只增不减的代次计数，
+  重传或新代次不会被旧代的索引报告覆盖。被识别为过期的代次返回 `superseded`
+  （只在管道内部可见，不落库）。
 - 前端不得把 `status='indexed'` 单独解读为「已向量化」；要判断「能否用于问答」只看
   §2 派生的 `searchable`。
 
@@ -424,6 +465,10 @@ R05 的症状。
 `error_code` 只描述**解析**；`index_error_code` 只描述**建索引**。两者可以独立出现：
 解析成功（`status='succeeded'`、`error_code=null`）而建索引失败（`vector_index='failed'`、
 `index_error_code='UPLOAD_INDEX_FAILED'`）是合法且必须如实呈现的状态。
+子进程在解析提交后、索引结束前超时或中断时，分别报告 `UPLOAD_INDEX_TIMEOUT` 和
+`UPLOAD_INDEX_INTERRUPTED`；两者不表示解析本身失败。目前没有独立的索引断点重试，
+恢复需重传文件并重新处理（PDF 可能复用有效的页级解析检查点，索引本身重新建立）。
+若整个 worker 突然退出，持久化的 `pending` 目前不会自动恢复，需要确认没有仍在运行的任务后重新上传。
 
 ### 失败的 `error_code`
 
@@ -436,9 +481,20 @@ R05 的症状。
 | 暂存路径越界/后缀不符 | `UPLOAD_STAGED_SOURCE_INVALID` |
 | 暂存字节被改动（SHA 不符） | `UPLOAD_STAGED_SOURCE_CHANGED` |
 | measurement JSON 结构非法 | `UPLOAD_MEASUREMENT_SOURCE_INVALID` 或 `DIMENSION_SOURCE_INVALID` |
-| 解析抛未知异常 | `UPLOAD_PARSE_FAILED` |
+| 解析抛未知异常，且签名识别认定**字节与扩展名不符**（`recognition_state='mismatch'`） | `UPLOAD_MEDIA_MISMATCH`（`details` 带 `declared`/`detected`/`suffix`） |
+| 解析抛未知异常，其余情况 | `UPLOAD_PARSE_FAILED` |
 | 资产行丢失 | `UPLOAD_ASSET_MISSING` |
-| 连续 `MAX_WAVE_ATTEMPTS` 波都用尽预算 | `UPLOAD_WAVE_ATTEMPTS_EXHAUSTED` |
+| 连续 `MAX_WAVE_ATTEMPTS` 波超时且无新页进度 | `UPLOAD_WAVE_ATTEMPTS_EXHAUSTED` |
+| PDF 超时波次达到绝对上限 | `UPLOAD_CHECKPOINT_WAVES_EXHAUSTED` |
+
+`UPLOAD_MEDIA_MISMATCH` 只是**已经失败的解析**的一个更准确原因名：管道先让插件按声明类型解析，
+只有在入队时记录的 `recognition_state='mismatch'`、**且**失败属于「插件在这些字节上崩溃」时才改写错误码。
+真实路径上这一般表现为 `invoke_plugin` 把 handler 异常映射成的通用
+`PARSE_ADAPTER_UNSUPPORTED / handler_failed`（PDF 读取器在 PNG 字节上崩溃就是这种）；直接抛出非
+`HTTPException` 的解析入口同样适用。**不会被覆盖**的三种情况：插件自己给出的稳定拒绝
+（`passed_through`，例如 `.dxf` 里是 DWG → `CAD_DWG_CONVERTER_UNAVAILABLE`）、缺失可选解析库
+（`library_missing`，这是宿主机环境事实，改文件名也修不好）、以及 `no_signature`（JSON/纯文本没有签名）。
+端到端守护：`tests/test_upload_media_mismatch.py`（真实 `POST /v1/uploads` → worker → 详情）。
 
 失败时 `document_assets.status='failed'`、`needs_review=true`，不会出现在
 `/v1/documents`；approve 会被 409 拒绝。
@@ -506,6 +562,7 @@ R05 的症状。
 | --- | --- | --- |
 | 非 admin / 缺 CSRF / 跨源 | 403 | 中间件既有码 |
 | `status` 不是 `succeeded`/`partial_failure`（仍在队列或已失败） | 409 | `UPLOAD_NOT_REVIEWABLE`（`details.job_status`） |
+| 本代 `vector_index='pending'`（解析已提交、索引仍在建立） | 409 | `UPLOAD_INDEX_IN_PROGRESS`（§3 表：建立完成前没有可发布的内容，等它落定再复核） |
 | 未知 upload_id | 404 | `UPLOAD_NOT_FOUND` |
 
 ---
@@ -536,7 +593,21 @@ R05 的症状。
 
 ---
 
-## 6. 异步、独立 worker 与「重试 ≠ 断点恢复」（有界执行）
+## 6. 异步、独立 worker 与 PDF 页级检查点（有界执行）
+
+### 解析缓存与运维
+
+使用项目虚拟环境运行 `python -m datamind.cache inspect` 盘点缓存，使用 `python -m datamind.cache gc --dry-run` 预览回收清单，使用 `--apply` 执行。上传 worker 在启动及持续运行期间每 24 小时检查一次。扫描报告包含保留原因、候选字节和实际释放字节。
+
+| 路径（相对缓存根目录） | 用途与回收规则 |
+| --- | --- |
+| `models/` | 离线模型长期保留。显式模型目录优先，其次读取新目录，再回退到旧模型目录。 |
+| `checkpoints/pdf/` | 按身份指纹和页码保存。上传任务成功且至少 30 天未使用时可回收。旧 `pdf_page_checkpoints/` 仍可读取。 |
+| `tmp/formula/` | 每次解析独占目录，退出时释放。异常退出留下的目录至少保留 24 小时。 |
+| `api/` | 启动脚本使用的 PID 和日志，由启动脚本管理。 |
+
+默认缓存根目录为项目下的 `.cache/`，解析缓存支持 `DATAMIND_CACHE_ROOT`。回收前取得使用锁，复查任务与源文件摘要。仍可重试的任务、未知归属、数据库离线和路径含符号链接的候选项会保留。原始上传、证据页图、数据库、向量索引和浏览器草稿各由原有组件管理。
+
 
 **job 只在 worker 领取时推进；没有任何 HTTP 路由会推进它。**
 
@@ -581,18 +652,22 @@ python -m ingestion.upload_worker --watch --interval 5 --workers 2 --deadline 60
   `DATAMIND_UPLOAD_WORKER_HEARTBEAT_SECONDS`，默认 5s；租约 TTL = 阈值）。优雅退出时删除该行；
   崩溃时租约到期后 `alive` 自动变为 false。判定阈值见 §2 的 `worker` 字段。
 
-### 波次超时与「重试 ≠ 断点恢复」（审查 5.1 明确区分）
+### 波次超时与 PDF 页级恢复
 
 - 一波用尽预算：子进程被杀，job **保持 `running`**（不写成 failed、不假装成功），
   `wave_timeouts` 计数 +1；`stale_running_seconds()`（= max(120s, 波次时限+30s)）之后可被
-  重新领取。波次超时**最多 `MAX_WAVE_ATTEMPTS = 3` 次**，第 3 次仍超时即如实失败为
-  `UPLOAD_WAVE_ATTEMPTS_EXHAUSTED`。
-- **重新领取 = 重试，不是断点恢复**：新代次会**从头解析整个文件**，不复用上一次的任何中间
-  产物，也不存在持久化检查点。因此：
-  - 大文件要么分段保存进度，要么明确给出"可完成的时间预算与大小上限"；
-  - UI/文档**不得**把"重试中"说成"从上次继续"；`attempt` 只表示"被领取过几次"。
-  - 与"解析已完成但提交前中断"不同：那种情况事务整体回滚（§7），**同一代次**重跑后结果一致，
-    不产生半套结果，也不需要新的代次。
+  重新领取，当前仍需等待该陈旧租约，避免尚未退出的子孙进程与新波次重叠。
+- 内置 PDF 上传解析按**页**原子保存检查点，新的领取代次复用来源摘要、文档身份、解析器版本
+  和处理配置均一致且通过完整校验的页面；临时 OCR 失败、语义损坏或不可缓存的页面会重新解析。
+  检查点仅是私有临时数据，不是已发布证据；所有页及最终解析契约验证完成后才进入既有审批/索引流程。
+- PDF 连续三次超时都没有新增已保存页面时失败为 `UPLOAD_WAVE_ATTEMPTS_EXHAUSTED`；
+  有进展的波次不累计到连续无进展数，但 `wave_timeouts` 仍统计所有超时。总波次有 1000 次
+  硬上限，达到时报告 `UPLOAD_CHECKPOINT_WAVES_EXHAUSTED`。非 PDF 格式维持原三次超时规则。
+- 详情的 `page_checkpoint` 是写入的页数/总数和 `in_progress`/`complete`，可能因写入节流或
+  锁竞争略有延迟；`complete` 只代表页解析缓存齐全，**不代表**图片语义、公式、索引或复核完成。
+  `attempt` 仍仅表示领取次数。若缓存参数变化、文件被删除或损坏，会重新计算相关页。
+- 检查点不覆盖最终的混排图片 OCR、公式推理与向量索引；这些阶段超时仍可能重做或需要重传，
+  不能宣称整个上传链路已具备断点续传。
 
 ### 并发安全：领取代次（R04）
 
@@ -603,6 +678,26 @@ python -m ingestion.upload_worker --watch --interval 5 --workers 2 --deadline 60
   `quality_detail`、终态状态、波次超时计数、取消/重抢。校验失败即**完全无副作用**（不改状态、
   不改块/定位/质量明细）。详见 §7。
 
+### PDF 混排图片文字识别
+
+PDF 原生文字页中的嵌入图片会按区域尝试本地 OCR。识别结果是未经人工校验的文字，
+不能视为准确的公式或图表理解；图片块仍然保留，存在未解析图片时文档仍为部分解析。
+上传详情的 `analysis.image_ocr` 报告区域总数、尝试、识别、跳过、失败与每个区域的原因；
+区域明细最多保留 256 项，截断时 `regions_truncated=true`，总计仍覆盖全部候选区域。
+
+为限制对大文件的影响，默认每个文件最多尝试 12 个区域；仅有 1–2 个候选页面时每页
+最多 2 个，否则每页最多 1 个，以优先覆盖不同页面。OCR 合计最多
+8 秒，单次最多 3 秒，单区域最多 400 万像素。区域按横向比例优先；旋转页面、过大或过小、
+与文字层大量重合等区域会跳过。上传波次剩余时间不足时也会跳过，以尽量为后续写库和索引
+预留时间，且从解析开始计时超过 20 秒后不再启动新的图片区域 OCR；这不是对整个任务完成
+时间的保证。纯扫描页继续走原来的整页 OCR 路径，矢量
+图表、公式结构和图表语义仍不属于本功能的完整解析范围。
+
+可在**启动 worker 前**设置 `DATAMIND_IMAGE_OCR_MAX_REGIONS`（0–64，默认 12）与
+`DATAMIND_IMAGE_OCR_BUDGET_SECONDS`（0–120，默认 8），0 表示关闭相应预算；更高的值
+可能增加总耗时，并仍受上传波次硬时限约束。旧上传不会自动重新处理；重传相同文件会重新
+入队并重新打开复核门，处理完成后需再次复核。
+
 ### 一次波次的耗时上界
 
 - 上界 ≈ `--deadline`（默认 45s）+ 子进程启动/回收开销。历史实测（旧版由 GET 驱动，同一
@@ -611,9 +706,8 @@ python -m ingestion.upload_worker --watch --interval 5 --workers 2 --deadline 60
 - `GET /v1/uploads/{upload_id}` 现在是纯读：响应时间与解析量**无关**（只有数据库读取）。
 - PDF 分支在**子进程内**可能触发 OCR 与公式识别（`ingestion/ingest.py: parse_pdf`），它们没有
   各自的子预算，但整段都在波次时限内，超时即整波被杀。
-- 一个永久超时上传的最坏总时长（默认参数）≈ `MAX_WAVE_ATTEMPTS × (wave_deadline +
-  stale_running)` ≈ 3 × (45s + 120s) ≈ 8 分钟，之后稳定失败为
-  `UPLOAD_WAVE_ATTEMPTS_EXHAUSTED`。
+- 无页进展的连续三次超时后失败；有页进展的 PDF 可跨更多波次，最多 1000 波，
+  因每波超时后还需等待租约，处理非常大的文件可能耗时较长。
 
 ### 启动方式（照文档启动一次，任务就会自己推进）
 
@@ -681,6 +775,21 @@ python -m ingestion.upload_worker --watch --interval 5 --workers 2 --deadline 60
 
 `quality_detail` 中**不写任何明文凭据**；上传记录只含 `user_id`/`display_name`/`roles`
 与文件身份，不含 session 哈希。
+
+### 切片切分口径（`ingestion/ingest.py::build_chunks`）
+
+切片由契约块构建：**同一页不跨页**、标题路径进入 `section_path` 与嵌入前缀、表格单独成片，
+长段落按 `CHUNK_MAX=800` 拆并保留 `CHUNK_OVERLAP=80`。
+
+标题（`block_type='title'` + `heading_level`）只有在**像标题**时才成为章节：`heading_like()`
+要求至少两个字母，纯拉丁标题还必须是真词（≥5 个字母）或多词标签。这样做的原因是一份真实的
+72 页课件把**图表刻度与公式符号**也标成了 `heading_level=1` 的标题（`A`、`P`、`1`、`38`、
+`()()`、`iAPn`），旧口径让它们各自成为章节并各占一个切片：该文档 576 个切片中有 **281 个短于
+12 字符**，106 个切片的 `section_path` 是被当成章节的符号。现在这些片段**仍然是块**（不丢弃、
+不改写解析结果），只是按正文解释，与相邻内容合并；同一份真实块重跑后短切片从 250 降到 104、
+被污染路径从 106 降到 30，而 CJK 标题（`利率`、`一、利息的含义`、`4.1 资金时间价值的概念`）
+与英文标题（`Introduction`、`Chapter 1`）的层级完全不变。守护测试：
+`tests/test_slide_chunking.py`。
 
 ---
 

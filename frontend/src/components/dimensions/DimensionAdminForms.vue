@@ -717,36 +717,42 @@ async function lookupBindingHead(): Promise<void> {
   flex-direction: column;
   gap: 34px;
 }
-/* 去框：改左侧 2px 橙细条 + 黑色正文。原来这里是「描边 + 圆角 + 浅底」的卡片，与全站其它提示块不统一；橙作为语义保留在细线上。 */
+/* 提示块：左侧 2px 语义色条 + 同色浅底（全站统一的警示语汇）。 */
 .dimg-refuse {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
+  margin: 0 0 16px;
+  padding: 7px 11px;
   border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
-  color: var(--color-text);
+  border-left: 2px solid var(--color-warn);
+  border-radius: 6px;
+  background: var(--color-warn-soft);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-warn);
 }
 .dimg-card {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px;
+  padding: 16px 20px;
+  box-shadow: var(--shadow-card);
 }
-/* 面板标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
 .dimg-title {
   margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .dimg-note {
-  margin: 5px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--color-text);
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--color-muted);
 }
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 DimensionsPage 的 .dim-note 同一套写法）。 */
+/* 说明按条列出：每行一条、前面一个中性灰点。 */
 .dimg-note-list {
   margin: 6px 0 0;
   padding: 0;
@@ -755,9 +761,9 @@ async function lookupBindingHead(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .dimg-note-list > li {
   position: relative;
@@ -768,23 +774,23 @@ async function lookupBindingHead(): Promise<void> {
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .dimg-note-list b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .dimg-note-list .is-tech {
-  font-size: 12.5px;
-  color: var(--color-body);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
 .dimg-note-list code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 4px;
   padding: 1px 5px;
 }
@@ -798,8 +804,8 @@ async function lookupBindingHead(): Promise<void> {
   margin-top: 10px;
   padding: 8px 10px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
 }
 .dimg-ev-row {
   display: flex;
@@ -810,7 +816,7 @@ async function lookupBindingHead(): Promise<void> {
 .dimg-key {
   flex-shrink: 0;
   width: 130px;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .dimg-val {
@@ -822,12 +828,15 @@ async function lookupBindingHead(): Promise<void> {
 .dimg-group {
   margin-top: 12px;
 }
-/* 分组小标题与其它页统一：蓝色、15px、600（原来是 13.5px 灰黑，属离群值） */
+/* 分组小标题：无装饰竖线，纯靠字号与间距分层（符合 UI_ENTERPRISE_STYLE.md §3.1） */
 .dimg-group-title {
-  margin: 0 0 6px;
-  font-size: 15px;
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 /* 原来用 auto-fit：列数随可用宽度浮动，有的行 3 个、有的行 4 个，宽度也不等，所以看起来参差不齐。改成固定两列 + 更大的行列间距，字段就对得上了。 */
 .dimg-grid {
@@ -843,26 +852,29 @@ async function lookupBindingHead(): Promise<void> {
 .dimg-field-wide {
   grid-column: 1 / -1;
 }
-/* 字段名：原来 13px 灰色，与说明文字分不开、也偏小。改成蓝色加粗，与模型接入页、权威页的字段名统一。 */
+/* 字段名：中性灰小字（原来用蓝色加粗，等于让每个字段名都和主操作抢强调色）。 */
 .dimg-label {
   font-size: 13.5px;
-  font-weight: 600;
-  color: var(--color-accent);
+  font-weight: 500;
+  color: var(--color-muted);
   line-height: 1.5;
 }
 .dimg-input {
   font: inherit;
-  font-size: 14px;
-  padding: 7px 9px;
-  border: 1px solid var(--color-line);
+  font-size: 13.5px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-line-strong);
   border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-text);
   min-width: 0;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.dimg-input:focus {
+.dimg-input:focus-visible {
   outline: none;
   border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 .dimg-input:disabled {
   opacity: 0.6;
@@ -873,29 +885,29 @@ async function lookupBindingHead(): Promise<void> {
   line-height: 1.6;
 }
 .dimg-field-error {
-  font-size: 12.5px;
-  color: #e11d48;
+  font-size: 13.5px;
+  color: var(--color-danger);
   line-height: 1.6;
 }
-/* 按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .dimg-btn {
   margin-top: 10px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  padding: 7px 18px;
-  border-radius: 999px;
+  padding: 7px 16px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .dimg-tools .dimg-btn {
   margin-top: 0;
 }
 .dimg-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  background: var(--color-accent-hover);
 }
 .dimg-btn:disabled {
   opacity: 0.55;
@@ -903,26 +915,38 @@ async function lookupBindingHead(): Promise<void> {
 }
 .dimg-hint {
   margin: 8px 0 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .dimg-warn {
   margin: 8px 0 0;
-  font-size: 13px;
+  padding: 7px 11px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: #b45309;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-warn);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 .dimg-error {
   margin: 8px 0 0;
+  padding: 7px 11px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #e11d48;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 .dimg-ok {
   margin: 8px 0 0;
+  padding: 7px 11px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #16a34a;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-ok);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 </style>

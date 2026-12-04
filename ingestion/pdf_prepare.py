@@ -100,6 +100,38 @@ WARNINGS: Final = (
     "FORMULA_RECOGNITION_NOT_EXECUTED", "IMAGE_AND_VECTOR_CONTENT_NOT_INTERPRETED",
     "NO_HARD_NATIVE_CPU_OR_MEMORY_ISOLATION",
 )
+#: What a page (or a whole document) that was read by pixel OCR carries instead of
+#: `NATIVE_TEXT_ONLY`. The text published for such a page did not come from the file's own
+#: text layer, and a consumer must be able to see that without opening the page image.
+OCR_WARNING: Final = "PIXEL_OCR_TEXT_USED"
+#: Coordinate space of a block's `bbox` (and of a chunk's) is unchanged by OCR: both come
+#: out of `ocr.page_blocks`, which reports in the displayed page's points, exactly like
+#: `_rendered_box` does for native text.
+OCR_READING_ORDER_BASIS: Final = "native-text-sort-unrotated-page+pixel-ocr-reading-rows"
+
+
+def _warnings(ocr_used: bool) -> tuple:
+    """The warning set a document that used pixel OCR must declare.
+
+    Nothing else changes: OCR adds one statement (`OCR_WARNING`) and removes the one
+    statement it falsifies (`NATIVE_TEXT_ONLY`). Keeping every other boundary warning in
+    place is deliberate — OCR does not recover tables, formulas or vector content, and it
+    does not create CPU/memory isolation.
+    """
+    if not ocr_used:
+        return WARNINGS
+    return tuple(item for item in WARNINGS if item != "NATIVE_TEXT_ONLY") + (OCR_WARNING,)
+
+
+def _boundaries(ocr_pages: int) -> dict:
+    """The boundary flags for a prepare that ran pixel OCR on `ocr_pages` pages.
+
+    `model_calls` counts the pages a model was invoked for, so a document with no scanned
+    page keeps the historical `ocr_executed=False / model_calls=0` and its bundle stays
+    byte-identical to one prepared before this option existed.
+    """
+    return {**BOUNDARIES, "ocr_executed": ocr_pages > 0, "model_calls": ocr_pages}
+
 _ATTEMPT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _SHA = re.compile(r"^[a-f0-9]{64}$")
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -226,6 +258,11 @@ class PdfPrepareRequest(BaseModel):
     source_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
     job_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$", max_length=64)]
     attempt_token: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$", max_length=64)]
+    #: Opt in to pixel OCR for pages whose own text layer is below the threshold. Default
+    #: `False` keeps every existing behaviour (and every existing sealed attempt's request
+    #: digest) exactly as it was: a scanned page is still refused with `PDF_OCR_REQUIRED`
+    #: unless the caller explicitly asks for a model run.
+    pixel_ocr: bool = False
 
 
 def _canonical(value) -> bytes:
@@ -244,8 +281,23 @@ def _request(value: dict) -> PdfPrepareRequest:
         raise PdfPrepareError("PDF_REQUEST_INVALID") from exc
 
 
+def _request_dump(request: PdfPrepareRequest) -> dict:
+    """The request as it is recorded in the manifest and hashed into the request digest.
+
+    `pixel_ocr=False` is omitted on purpose: a request that does not ask for OCR has to hash
+    (and read) exactly as it did before the option existed, otherwise every already-sealed
+    attempt would stop verifying (`PDF_REQUEST_EVIDENCE_INVALID`) the moment the field was
+    added. The two spellings of "no OCR" (`absent` and `false`) are the same request and
+    therefore share one dump; a request that turns OCR on has its own, distinct one.
+    """
+    dump = request.model_dump()
+    if request.pixel_ocr is False:
+        dump.pop("pixel_ocr", None)
+    return dump
+
+
 def _request_digest(request: PdfPrepareRequest) -> str:
-    return _sha(_canonical({"request": request.model_dump(), "parser_version": PARSER_VERSION,
+    return _sha(_canonical({"request": _request_dump(request), "parser_version": PARSER_VERSION,
                             "schema_version": SCHEMA_VERSION, "limits": dict(LIMITS)}))
 
 
@@ -477,6 +529,31 @@ def _rendered_box(source_box: list[float], page: dict) -> list[float]:
             max(x for x, _ in points), max(y for _, y in points)]
 
 
+def _source_box(rendered_box: list[float], page: dict) -> list[float]:
+    """The exact inverse of :func:`_rendered_box` for the four page rotations.
+
+    OCR reports a box in the displayed page's points. The bundle's block shape requires the
+    unrotated-cropped-page box as well, and `_verify_bundle` re-derives the displayed box
+    from it, so the two must agree exactly rather than to within a tolerance: the OCR box is
+    passed through this inverse and the block's `bbox` is then taken from `_rendered_box` of
+    its result, which makes the verifier's equality true by construction. For the four
+    axis-aligned rotations the inverse is another matrix of the same family, so nothing here
+    is approximated.
+    """
+    rotation = page["rotation_degrees"]
+    width, height = page["width_points"], page["height_points"]
+    inverse = {0: (1, 0, 0, 1, 0, 0), 90: (0, -1, 1, 0, 0, width),
+               180: (-1, 0, 0, -1, width, height), 270: (0, 1, -1, 0, height, 0)}
+    if type(rotation) is not int or rotation not in inverse:
+        raise PdfPrepareError("PDF_PAGE_GEOMETRY_INVALID")
+    a, b, c, d, e, f = inverse[rotation]
+    x0, y0, x1, y1 = rendered_box
+    points = [(a * x + c * y + e, b * x + d * y + f)
+              for x, y in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))]
+    return [min(x for x, _ in points), min(y for _, y in points),
+            max(x for x, _ in points), max(y for _, y in points)]
+
+
 def _admit_images(doc, page, page_no: int, resources: set, totals: dict):
     """Conservative metadata budget, including inline images and image masks.
 
@@ -540,6 +617,42 @@ def _admit_images(doc, page, page_no: int, resources: set, totals: dict):
         admit(image.get("width"), image.get("height"))
 
 
+def _append_text(request: PdfPrepareRequest, page_info: dict, blocks: list, chunks: list,
+                 text: str, source_box: list[float], *, text_bytes: int, extra: dict | None = None):
+    """Append one text block and its chunks, returning the new UTF-8 byte count.
+
+    Native text and pixel-OCR text go through the same limit checks and the same chunk
+    splitting; the only difference is the `extra` keys an OCR block carries
+    (`text_source`/`ocr_confidence`), so an OCR block can never bypass a bound that applies
+    to native text.
+    """
+    page_no = page_info["page_no"]
+    text_bytes += len(text.encode("utf-8"))
+    if text_bytes > MAX_TEXT_BYTES:
+        raise PdfPrepareError("PDF_TEXT_BYTE_LIMIT")
+    if len(blocks) >= MAX_TEXT_BLOCKS:
+        raise PdfPrepareError("PDF_TEXT_BLOCK_LIMIT")
+    order = len(page_info["source_block_ids"]) + 1
+    block_id = _identifier("block", request, page_no, order, text)
+    box = _rendered_box(source_box, page_info)
+    block = {"block_id": block_id, "page_no": page_no, "reading_order": order,
+             "block_type": "text", "text": text, "text_sha256": _sha(text.encode()),
+             "bbox": box, "source_bbox": source_box, **(extra or {})}
+    blocks.append(block)
+    page_info["source_block_ids"].append(block_id)
+    for offset in range(0, len(text), MAX_CHUNK_CHARS):
+        piece = text[offset:offset + MAX_CHUNK_CHARS]
+        chunk_order = offset // MAX_CHUNK_CHARS + 1
+        chunk_id = _identifier("chunk:" + block_id, request, page_no, chunk_order, piece)
+        chunks.append({"chunk_id": chunk_id, "document_id": request.document_id,
+                       "document_version": request.document_version,
+                       "source_sha256": request.source_sha256, "parser_version": PARSER_VERSION,
+                       "page_no": page_no, "source_block_ids": [block_id],
+                       "source_block_char_start": offset, "source_block_char_end": offset + len(piece),
+                       "text": piece, "bbox": box})
+    return text_bytes
+
+
 def _extract(doc, request: PdfPrepareRequest, prefix: str) -> dict:
     """Complete admission checks and text extraction before rendering any page."""
     # Empty user passwords can make is_encrypted/needs_pass false even though
@@ -572,6 +685,7 @@ def _extract(doc, request: PdfPrepareRequest, prefix: str) -> dict:
                       "pixel_width": width, "pixel_height": height,
                       "image_path": f"{prefix}/pages/page-{page_no:04d}.png",
                       "source_block_ids": [], "warnings": list(WARNINGS)})
+    ocr_pages, ocr_coverage = [], []
     for page_info in pages:
         page_no = page_info["page_no"]
         page_native_chars = 0
@@ -582,42 +696,59 @@ def _extract(doc, request: PdfPrepareRequest, prefix: str) -> dict:
             if not text:
                 continue
             page_native_chars += len("".join(text.split()))
-            text_bytes += len(text.encode("utf-8"))
-            if text_bytes > MAX_TEXT_BYTES:
-                raise PdfPrepareError("PDF_TEXT_BYTE_LIMIT")
-            if len(blocks) >= MAX_TEXT_BLOCKS:
-                raise PdfPrepareError("PDF_TEXT_BLOCK_LIMIT")
-            order = len(page_info["source_block_ids"]) + 1
-            block_id = _identifier("block", request, page_no, order, text)
-            source_box = _box(raw[:4])
-            box = _rendered_box(source_box, page_info)
-            block = {"block_id": block_id, "page_no": page_no, "reading_order": order,
-                     "block_type": "text", "text": text, "text_sha256": _sha(text.encode()),
-                     "bbox": box, "source_bbox": source_box}
-            blocks.append(block)
-            page_info["source_block_ids"].append(block_id)
-            for offset in range(0, len(text), MAX_CHUNK_CHARS):
-                piece = text[offset:offset + MAX_CHUNK_CHARS]
-                chunk_order = offset // MAX_CHUNK_CHARS + 1
-                chunk_id = _identifier("chunk:" + block_id, request, page_no, chunk_order, piece)
-                chunks.append({"chunk_id": chunk_id, "document_id": request.document_id,
-                               "document_version": request.document_version,
-                               "source_sha256": request.source_sha256, "parser_version": PARSER_VERSION,
-                               "page_no": page_no, "source_block_ids": [block_id],
-                               "source_block_char_start": offset, "source_block_char_end": offset + len(piece),
-                               "text": piece, "bbox": box})
-        if page_native_chars < MIN_NATIVE_PAGE_CHARS:
+            text_bytes = _append_text(request, page_info, blocks, chunks, text,
+                                      _box(raw[:4]), text_bytes=text_bytes)
+        if page_native_chars >= MIN_NATIVE_PAGE_CHARS:
+            continue
+        # Below the threshold the page has no usable text layer. Without the explicit opt-in
+        # the historical refusal stands, unchanged and with the same stable code.
+        if not request.pixel_ocr:
             raise PdfPrepareError("PDF_OCR_REQUIRED")
-    return {"schema_version": SCHEMA_VERSION, "parser_version": PARSER_VERSION,
-            "bbox_coordinate_system": "rendered-page-points-top-left",
-            "source_bbox_coordinate_system": "unrotated-cropped-page-points-top-left",
-            "reading_order_basis": "native-text-sort-unrotated-page",
-            "document_id": request.document_id, "document_version": request.document_version,
-            "source_sha256": request.source_sha256, "source_path": f"sources/{request.source_sha256}.pdf",
-            "pages": pages, "blocks": blocks, "chunks": chunks,
-            "text_utf8_bytes": text_bytes, "total_pixels": total_pixels,
-            "embedded_images": image_totals["count"], "embedded_total_pixels": image_totals["pixels"],
-            "warnings": list(WARNINGS), **BOUNDARIES}
+        # Imported here, not at module scope: `ingestion.ocr` pulls in OpenCV and the ONNX
+        # runtime, and a prepare that never OCRs a page must not pay for them.
+        from ingestion import ocr as pixel_ocr
+        try:
+            recognized, detail = pixel_ocr.page_blocks(doc[page_no - 1], page_no)
+        except pixel_ocr.OcrWorkerError as exc:
+            raise PdfPrepareError(exc.code) from exc
+        if not recognized:
+            # A scanned page the model could not read is refused, not published as an empty
+            # page: a blank `parsed` document is exactly the failure this chain exists to avoid.
+            raise PdfPrepareError("PDF_OCR_EMPTY")
+        page_info["text_source"] = "pixel_ocr"
+        page_info["warnings"] = list(_warnings(True))
+        for item in recognized:
+            source_box = _source_box(_box(item["bbox"]), page_info)
+            text_bytes = _append_text(
+                request, page_info, blocks, chunks, item["text"], source_box,
+                text_bytes=text_bytes,
+                extra={"text_source": "pixel_ocr",
+                       "ocr_confidence": float(item["ocr_confidence"])})
+        ocr_pages.append(page_no)
+        ocr_coverage.append({"page_no": page_no, "route": detail.get("route"),
+                             "recognized_lines": detail.get("recognized_lines"),
+                             "confidence_min": detail.get("model_confidence_min"),
+                             "confidence_mean": detail.get("model_confidence_mean"),
+                             "skew_degrees": detail.get("skew_degrees")})
+    boundaries = _boundaries(len(ocr_pages))
+    bundle = {"schema_version": SCHEMA_VERSION, "parser_version": PARSER_VERSION,
+              "bbox_coordinate_system": "rendered-page-points-top-left",
+              "source_bbox_coordinate_system": "unrotated-cropped-page-points-top-left",
+              "reading_order_basis": (OCR_READING_ORDER_BASIS if ocr_pages
+                                      else "native-text-sort-unrotated-page"),
+              "document_id": request.document_id, "document_version": request.document_version,
+              "source_sha256": request.source_sha256, "source_path": f"sources/{request.source_sha256}.pdf",
+              "pages": pages, "blocks": blocks, "chunks": chunks,
+              "text_utf8_bytes": text_bytes, "total_pixels": total_pixels,
+              "embedded_images": image_totals["count"], "embedded_total_pixels": image_totals["pixels"],
+              "warnings": list(_warnings(bool(ocr_pages))), **boundaries}
+    if ocr_pages:
+        # The model identity travels with the bundle: a reader can tell which OCR build and
+        # which exact weights produced text that did not come from the file's own text layer.
+        bundle["pixel_ocr"] = {"route": "pixel_ocr", "ocr_version": pixel_ocr.OCR_VERSION,
+                               "dpi": pixel_ocr.OCR_DPI, "pages": ocr_coverage,
+                               "models": pixel_ocr.model_manifest()["models"]}
+    return bundle
 
 
 def _json(data: bytes):
@@ -658,33 +789,59 @@ def _artifact(root: int, path: str, limit: int) -> bytes:
 
 def _verify_bundle(bundle: dict, manifest: dict, request: PdfPrepareRequest):
     """Cross-check locators/IDs/coverage as well as the byte hashes."""
+    if not isinstance(bundle, dict):
+        raise PdfPrepareError("PDF_BUNDLE_INVALID")
+    pages = bundle.get("pages")
+    if (not isinstance(pages, list) or not all(isinstance(p, dict) for p in pages)
+            or not 1 <= len(pages) <= MAX_PAGES
+            or [p.get("page_no") for p in pages] != list(range(1, len(pages) + 1))):
+        raise PdfPrepareError("PDF_BUNDLE_INVALID")
+    # Which pages were read by pixel OCR is derived from the bundle itself, and every
+    # consequence of that answer is then required to agree with it: the boundary flags, the
+    # warning set and the reading-order basis. A bundle cannot claim "no OCR ran" while
+    # carrying OCR text, nor the other way round.
+    ocr_pages = [p["page_no"] for p in pages if "text_source" in p]
+    boundaries = _boundaries(len(ocr_pages))
     expected = {"schema_version": SCHEMA_VERSION, "parser_version": PARSER_VERSION,
                 "bbox_coordinate_system": "rendered-page-points-top-left",
                 "source_bbox_coordinate_system": "unrotated-cropped-page-points-top-left",
-                "reading_order_basis": "native-text-sort-unrotated-page",
+                "reading_order_basis": (OCR_READING_ORDER_BASIS if ocr_pages
+                                        else "native-text-sort-unrotated-page"),
                 "document_id": request.document_id, "document_version": request.document_version,
-                "source_sha256": request.source_sha256, "source_path": manifest["source_path"], **BOUNDARIES}
-    if not isinstance(bundle, dict) or any(type(bundle.get(k)) is not type(v) or bundle.get(k) != v for k, v in expected.items()):
+                "source_sha256": request.source_sha256, "source_path": manifest["source_path"], **boundaries}
+    if any(type(bundle.get(k)) is not type(v) or bundle.get(k) != v for k, v in expected.items()):
         raise PdfPrepareError("PDF_BUNDLE_INVALID")
-    if set(bundle) != {*expected, "pages", "blocks", "chunks", "text_utf8_bytes", "total_pixels",
-                       "embedded_images", "embedded_total_pixels", "warnings"}:
+    expected_keys = {*expected, "pages", "blocks", "chunks", "text_utf8_bytes", "total_pixels",
+                     "embedded_images", "embedded_total_pixels", "warnings"}
+    if ocr_pages:
+        expected_keys.add("pixel_ocr")
+    if set(bundle) != expected_keys:
         raise PdfPrepareError("PDF_BUNDLE_INVALID")
-    pages, blocks, chunks = bundle.get("pages"), bundle.get("blocks"), bundle.get("chunks")
-    if not isinstance(pages, list) or not isinstance(blocks, list) or not isinstance(chunks, list):
+    blocks, chunks = bundle.get("blocks"), bundle.get("chunks")
+    if not isinstance(blocks, list) or not isinstance(chunks, list):
         raise PdfPrepareError("PDF_BUNDLE_INVALID")
-    if not 1 <= len(pages) <= MAX_PAGES or len(blocks) > MAX_TEXT_BLOCKS or len(chunks) > MAX_CHUNKS:
-        raise PdfPrepareError("PDF_BUNDLE_INVALID")
-    if not all(isinstance(p, dict) for p in pages):
-        raise PdfPrepareError("PDF_BUNDLE_INVALID")
-    if [p.get("page_no") for p in pages] != list(range(1, len(pages) + 1)):
+    if len(blocks) > MAX_TEXT_BLOCKS or len(chunks) > MAX_CHUNKS:
         raise PdfPrepareError("PDF_BUNDLE_INVALID")
     blocks_by_id, grouped, text_bytes, native_counts = {}, {}, 0, {}
+    native_keys = {"block_id", "page_no", "reading_order", "block_type", "text", "text_sha256", "bbox", "source_bbox"}
     for block in blocks:
         if not isinstance(block, dict) or block.get("block_type") != "text" or not isinstance(block.get("text"), str):
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
-        if set(block) != {"block_id", "page_no", "reading_order", "block_type", "text", "text_sha256", "bbox", "source_bbox"}:
+        ocr_block = block.get("text_source") == "pixel_ocr"
+        if set(block) != (native_keys | {"text_source", "ocr_confidence"} if ocr_block else native_keys):
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
         page_no, order, text = block.get("page_no"), block.get("reading_order"), block["text"]
+        if ocr_block:
+            confidence = block.get("ocr_confidence")
+            if type(confidence) not in (int, float) or not 0.0 <= confidence <= 1.0:
+                raise PdfPrepareError("PDF_BUNDLE_INVALID")
+            # An OCR block may only live on a page that declares itself OCR-read, and a
+            # native block may not appear on an OCR page: the per-page marker is what a
+            # consumer reads to know where the text came from.
+            if type(page_no) is int and page_no not in ocr_pages:
+                raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        elif type(page_no) is int and page_no in ocr_pages:
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
         if type(page_no) is not int or page_no not in range(1, len(pages) + 1) or type(order) is not int:
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
         ids = grouped.setdefault(page_no, [])
@@ -716,15 +873,26 @@ def _verify_bundle(bundle: dict, manifest: dict, request: PdfPrepareRequest):
     prefix = f"attempts/{request.job_id}/{request.attempt_token}"
     pixels = 0
     for page in pages:
-        if set(page) != {"page_no", "width_points", "height_points", "pixel_width", "pixel_height", "image_path", "source_block_ids", "warnings",
-                         "rotation_degrees", "cropbox_bbox", "mediabox_bbox"}:
+        page_keys = {"page_no", "width_points", "height_points", "pixel_width", "pixel_height", "image_path", "source_block_ids", "warnings",
+                     "rotation_degrees", "cropbox_bbox", "mediabox_bbox"}
+        ocr_page = page["page_no"] in ocr_pages
+        if set(page) != (page_keys | {"text_source"} if ocr_page else page_keys):
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        if ocr_page and page.get("text_source") != "pixel_ocr":
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
         if type(page.get("rotation_degrees")) is not int or page["rotation_degrees"] not in (0, 90, 180, 270):
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
         _box(page.get("cropbox_bbox"))
         _box(page.get("mediabox_bbox"))
         page_no = page["page_no"]
-        if page.get("source_block_ids") != grouped.get(page_no, []) or native_counts.get(page_no, 0) < MIN_NATIVE_PAGE_CHARS:
+        # A native page must still clear the threshold that made OCR unnecessary; an OCR page
+        # is measured by having produced at least one OCR block instead.
+        if page.get("source_block_ids") != grouped.get(page_no, []):
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        if ocr_page:
+            if not grouped.get(page_no):
+                raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        elif native_counts.get(page_no, 0) < MIN_NATIVE_PAGE_CHARS:
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
         width, height = page.get("pixel_width"), page.get("pixel_height")
         if type(width) is not int or type(height) is not int or min(width, height) <= 0 or width * height > MAX_PAGE_PIXELS:
@@ -732,14 +900,52 @@ def _verify_bundle(bundle: dict, manifest: dict, request: PdfPrepareRequest):
         for key in ("width_points", "height_points"):
             if type(page.get(key)) not in (int, float) or not math.isfinite(page[key]) or page[key] <= 0:
                 raise PdfPrepareError("PDF_BUNDLE_INVALID")
-        if page.get("image_path") != f"{prefix}/pages/page-{page_no:04d}.png" or page.get("warnings") != list(WARNINGS):
+        page_warnings = list(_warnings(True)) if ocr_page else list(WARNINGS)
+        if page.get("image_path") != f"{prefix}/pages/page-{page_no:04d}.png" or page.get("warnings") != page_warnings:
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
         pixels += width * height
-    if pixels > MAX_TOTAL_PIXELS or bundle.get("total_pixels") != pixels or bundle.get("warnings") != list(WARNINGS):
+    if pixels > MAX_TOTAL_PIXELS or bundle.get("total_pixels") != pixels or bundle.get("warnings") != list(_warnings(bool(ocr_pages))):
         raise PdfPrepareError("PDF_BUNDLE_INVALID")
     for key, limit in (("embedded_images", MAX_EMBEDDED_IMAGES), ("embedded_total_pixels", MAX_EMBEDDED_TOTAL_PIXELS)):
         if type(bundle.get(key)) is not int or not 0 <= bundle[key] <= limit:
             raise PdfPrepareError("PDF_BUNDLE_INVALID")
+    if ocr_pages:
+        # The OCR record is what makes the model run auditable: which build, which exact
+        # weights, which pages, and how much text each page yielded. A bundle that used OCR
+        # but cannot name its model is refused.
+        record = bundle.get("pixel_ocr")
+        if not isinstance(record, dict) or set(record) != {"route", "ocr_version", "dpi", "pages", "models"}:
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        if record.get("route") != "pixel_ocr" or not isinstance(record.get("ocr_version"), str) or not record["ocr_version"]:
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        if type(record.get("dpi")) is not int or record["dpi"] <= 0:
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        coverage = record.get("pages")
+        if not isinstance(coverage, list) or [item.get("page_no") for item in coverage
+                                              if isinstance(item, dict)] != ocr_pages:
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        for item in coverage:
+            if set(item) != {"page_no", "route", "recognized_lines", "confidence_min",
+                             "confidence_mean", "skew_degrees"} or item.get("route") != "pixel_ocr":
+                raise PdfPrepareError("PDF_BUNDLE_INVALID")
+            if type(item.get("recognized_lines")) is not int or item["recognized_lines"] < 1:
+                raise PdfPrepareError("PDF_BUNDLE_INVALID")
+            for key in ("confidence_min", "confidence_mean"):
+                value = item.get(key)
+                if value is not None and (type(value) not in (int, float) or not 0.0 <= value <= 1.0):
+                    raise PdfPrepareError("PDF_BUNDLE_INVALID")
+            if item.get("skew_degrees") is not None and type(item["skew_degrees"]) not in (int, float):
+                raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        models = record.get("models")
+        if not isinstance(models, list) or not models:
+            raise PdfPrepareError("PDF_BUNDLE_INVALID")
+        for model in models:
+            if (not isinstance(model, dict) or set(model) != {"name", "sha256"}
+                    or not isinstance(model.get("name"), str)
+                    or not _SHA.fullmatch(str(model.get("sha256")))):
+                raise PdfPrepareError("PDF_BUNDLE_INVALID")
+    if manifest.get("warnings") != bundle["warnings"] or any(manifest.get(k) != boundaries[k] for k in BOUNDARIES):
+        raise PdfPrepareError("PDF_BUNDLE_INVALID")
     counts = {"page_count": len(pages), "block_count": len(blocks), "chunk_count": len(chunks),
               "text_utf8_bytes": text_bytes, "total_pixels": pixels,
               "embedded_images": bundle["embedded_images"], "embedded_total_pixels": bundle["embedded_total_pixels"]}
@@ -767,7 +973,7 @@ def _verify(root: int, job_id: str, attempt_token: str) -> dict:
         raise PdfPrepareError("PDF_MANIFEST_INVALID")
     expected_keys = {"schema_version", "parser_version", "request", "request_sha256", "source_path",
                      "bundle_path", "artifacts", "limits", "warnings", "counts", *BOUNDARIES}
-    if set(manifest) != expected_keys or manifest.get("warnings") != list(WARNINGS):
+    if set(manifest) != expected_keys or manifest.get("warnings") not in (list(WARNINGS), list(_warnings(True))):
         raise PdfPrepareError("PDF_MANIFEST_INVALID")
     request = _request(manifest.get("request"))
     if request.job_id != job_id or request.attempt_token != attempt_token:
@@ -777,7 +983,15 @@ def _verify(root: int, job_id: str, attempt_token: str) -> dict:
         raise PdfPrepareError("PDF_REQUEST_EVIDENCE_INVALID")
     if manifest.get("schema_version") != SCHEMA_VERSION or manifest.get("parser_version") != PARSER_VERSION or manifest.get("limits") != dict(LIMITS):
         raise PdfPrepareError("PDF_MANIFEST_INVALID")
-    if any(type(manifest.get(k)) is not type(v) or manifest.get(k) != v for k, v in BOUNDARIES.items()):
+    # The boundary values are no longer fixed constants on the manifest: a prepare that ran
+    # pixel OCR reports that it did. What is fixed is that the manifest and the (hash-bound)
+    # bundle must agree on them, which `_verify_bundle` enforces below; here only the shape
+    # is checked.
+    if (type(manifest.get("ocr_executed")) is not bool or type(manifest.get("model_calls")) is not int
+            or manifest["model_calls"] < 0):
+        raise PdfPrepareError("PDF_MANIFEST_INVALID")
+    if any(type(manifest.get(k)) is not type(v) or manifest.get(k) != v
+           for k, v in BOUNDARIES.items() if k not in ("ocr_executed", "model_calls")):
         raise PdfPrepareError("PDF_MANIFEST_INVALID")
     source_path = f"sources/{request.source_sha256}.pdf"
     bundle_path = prefix + "/bundle.json"
@@ -817,8 +1031,10 @@ def _verify(root: int, job_id: str, attempt_token: str) -> dict:
         with _directory(attempt, "pages") as pages:
             if set(os.listdir(pages)) != {f"page-{i:04d}.png" for i in range(1, manifest["counts"]["page_count"] + 1)}:
                 raise PdfPrepareError("PDF_ATTEMPT_UNEXPECTED_ARTIFACT")
-    # The flags returned to callers are derived constants, after strict validation.
-    return {**manifest, **BOUNDARIES, "manifest_sha256": complete["manifest_sha256"], "verified": True}
+    # The flags returned to callers are the validated manifest's own, after strict validation
+    # (a fixed `BOUNDARIES` spread here would overwrite `ocr_executed`/`model_calls` with a
+    # claim the validation above explicitly allows to be true).
+    return {**manifest, "manifest_sha256": complete["manifest_sha256"], "verified": True}
 
 
 def _seal(temp, pages, job, attempt_token: str):
@@ -922,13 +1138,13 @@ def prepare_pdf(source: Path, storage_root: Path, request: dict) -> dict:
                                               "bytes": len(bundle_bytes), "kind": "bundle"})
                             artifacts.extend(page_artifacts)
                             manifest = {"schema_version": SCHEMA_VERSION, "parser_version": PARSER_VERSION,
-                                        "request": validated.model_dump(), "request_sha256": _request_digest(validated),
+                                        "request": _request_dump(validated), "request_sha256": _request_digest(validated),
                                         "source_path": bundle["source_path"], "bundle_path": prefix + "/bundle.json",
-                                        "artifacts": artifacts, "limits": dict(LIMITS), "warnings": list(WARNINGS),
+                                        "artifacts": artifacts, "limits": dict(LIMITS), "warnings": bundle["warnings"],
                                         "counts": {"page_count": len(bundle["pages"]), "block_count": len(bundle["blocks"]),
                                                    "chunk_count": len(bundle["chunks"]), "text_utf8_bytes": bundle["text_utf8_bytes"],
                                                    "total_pixels": bundle["total_pixels"], "embedded_images": bundle["embedded_images"],
-                                                   "embedded_total_pixels": bundle["embedded_total_pixels"]}, **BOUNDARIES}
+                                                   "embedded_total_pixels": bundle["embedded_total_pixels"]}, **{key: bundle[key] for key in BOUNDARIES}}
                             manifest_bytes = _canonical(manifest)
                             _write_file(temp, "manifest.json", manifest_bytes)
                             complete = {"schema_version": SCHEMA_VERSION, "request_sha256": manifest["request_sha256"],

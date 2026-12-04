@@ -180,10 +180,11 @@ class ForwardedHeaderIsolationTest(_NoForcedDemo):
         self.assertIsNone(body["user"])
 
     def test_start_scripts_disable_uvicorn_proxy_headers(self):
-        for relative in ("scripts/start_local.sh", "scripts/start_api_background.py"):
+        for relative in ("scripts/start_local.sh", "scripts/start_local.ps1"):
             source = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertIn("--no-proxy-headers", source,
-                          f"{relative} 未禁用 uvicorn 代理头，XFF 可再次改写对端地址")
+            self.assertIn("scripts/start_api_background.py", source)
+        launcher = (ROOT / "scripts/start_api_background.py").read_text()
+        self.assertIn("--no-proxy-headers", launcher)
 
 
 # ---------------------------------------------------------------------------- F03

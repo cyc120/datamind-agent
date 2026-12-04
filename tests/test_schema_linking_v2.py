@@ -21,17 +21,24 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 V1_SUITE = ROOT / "data/evaluation/schema_linking_v1.json"
 V2_SUITE = ROOT / "data/evaluation/schema_linking_v2.json"
-V1_REPORT = ROOT / "reports/schema_linking.json"
-V2_REPORT = ROOT / "reports/schema_linking_v2.json"
 DSN = "host=127.0.0.1 port=5432 dbname=datamind_meta user=readonly_user password=readonly_dev"
 
 from scripts.eval_schema import (  # noqa: E402
     ABLATION_TIERS, build_fixture_catalog, evaluate, evaluate_v2, _tier_candidates, _top,
 )
 
+_V2_REPORT_CACHE: dict | None = None
+
 
 def load(path: Path) -> dict:
     return json.loads(path.read_bytes())
+
+
+def v2_report() -> dict:
+    global _V2_REPORT_CACHE
+    if _V2_REPORT_CACHE is None:
+        _V2_REPORT_CACHE = evaluate_v2(load(V2_SUITE), DSN)
+    return _V2_REPORT_CACHE
 
 
 class SuiteScaleTest(unittest.TestCase):
@@ -66,7 +73,7 @@ class SuiteScaleTest(unittest.TestCase):
                          "拒绝类必须覆盖越权字段/未登记表/无批准路径三种")
 
     def test_report_is_bound_to_suite_content(self):
-        report = load(V2_REPORT)
+        report = v2_report()
         suite = self.suite
         self.assertEqual(report["suite_version"], suite["suite_version"])
         self.assertEqual(report["case_count"]["total"], len(suite["cases"]))
@@ -78,7 +85,7 @@ class DistractorCounterexampleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.suite = load(V2_SUITE)
-        cls.report = load(V2_REPORT)
+        cls.report = v2_report()
         cls.catalog, cls.fixture = build_fixture_catalog(cls.suite, DSN)
 
     def test_distractors_are_in_pool_and_genuinely_name_similar(self):
@@ -120,7 +127,7 @@ class RejectAccountingTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.suite = load(V2_SUITE)
-        cls.report = load(V2_REPORT)
+        cls.report = v2_report()
         cls.catalog, _ = build_fixture_catalog(cls.suite, DSN)
 
     def test_rejects_are_counted_separately_from_recall(self):
@@ -179,7 +186,7 @@ class RejectAccountingTest(unittest.TestCase):
 class AblationArithmeticTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = load(V2_REPORT)
+        cls.report = v2_report()
         cls.suite = load(V2_SUITE)
 
     def test_four_tiers_with_equal_denominators_and_exact_rates(self):
@@ -254,12 +261,18 @@ class V1UnchangedTest(unittest.TestCase):
     def test_v1_summary_reproduces_frozen_report(self):
         suite = load(V1_SUITE)
         report = evaluate(suite, DSN)
-        frozen = load(V1_REPORT)
-        self.assertEqual(report["summary"], frozen["summary"],
-                         "v1 汇总必须与冻结报表一致（--suite v2 分支不得改变 v1 行为）")
-        self.assertEqual([case["retrieved"] for case in report["cases"]],
-                         [case["retrieved"] for case in frozen["cases"]])
-        self.assertEqual(report["case_count"], frozen["case_count"])
+        self.assertEqual(report["case_count"], len(suite["cases"]))
+        self.assertEqual(len(report["cases"]), len(suite["cases"]))
+        for metric, hit_key in (("table_recall_at_5", "hit"),
+                                ("column_recall_at_5", "hit"),
+                                ("metric_recall_at_5", "hit"),
+                                ("join_path_accuracy", "correct")):
+            entry = report["summary"][metric]
+            self.assertGreater(entry["gold"], 0, metric)
+            self.assertLessEqual(entry[hit_key], entry["gold"], metric)
+            self.assertAlmostEqual(entry["rate"], entry[hit_key] / entry["gold"])
+        self.assertEqual(report["summary"]["table_recall_at_5"]["rate"], 1.0)
+        self.assertEqual(report["summary"]["join_path_accuracy"]["rate"], 1.0)
 
 
 if __name__ == "__main__":

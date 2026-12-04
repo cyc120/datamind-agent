@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 
 import {
   authorityCandidates,
+  documentFileUrl,
   listAuthorityRules,
   me,
   registerAuthorityRule,
@@ -14,6 +15,7 @@ import type {
   AuthorityRule,
   AuthorityRuleInput,
   AuthUser,
+  DocumentSelection,
 } from '../../api/types'
 
 /**
@@ -156,19 +158,46 @@ export function sourceText(source?: string | null): string {
   return '未指定'
 }
 
-/** 依据页链接：只用相对路径（绝对 http://127.0.0.1:8000 会被同源校验拒绝）。 */
+/** 依据页链接：只用相对路径（绝对 http://127.0.0.1:8000 会被同源校验拒绝）。
+ *
+ *  **必须钉在登记时的那一版上**：规则的 `basis` 是
+ *  `(document_id, document_version, source_sha256, page_no)` 四元组，而 `/file` 端点支持
+ *  `expected_version` + `expected_sha256`（`api.py::_expected_document`）。不钉的话，
+ *  「依据」链接指向的是该文档的**当前头**——文档一旦改版，复核/审批人点开看到的是另一版
+ *  内容，却以为那就是这条规则登记所依据的原文。钉上之后，版本/哈希与当前头不一致时服务端
+ *  返回 409，而不是把另一版悄悄当作依据展示。
+ */
 export function basisPageHref(
   documentId?: string | null,
   pageNo?: string | number | null,
+  selection: DocumentSelection = {},
 ): string {
   const id = typeof documentId === 'string' ? documentId.trim() : ''
   const page = Number(pageNo)
   if (!id || !Number.isInteger(page) || page < 1) return ''
-  return `/v1/documents/${encodeURIComponent(id)}/file#page=${page}`
+  // 复用 client.ts 的 URL 形状（唯一实现），别再手抄一份 query 拼法。
+  return `${documentFileUrl(id, selection)}#page=${page}`
 }
 
 export function basisHref(basis?: AuthorityBasis | null): string {
-  return basisPageHref(basis?.document_id, basis?.page_no)
+  return basisPageHref(basis?.document_id, basis?.page_no, {
+    version: basis?.document_version ?? null,
+    sha256: basis?.source_sha256 ?? null,
+  })
+}
+
+/** 登记表单里的版本/哈希是**字符串**（naive 与带时区的串必须原样交给服务端判），
+ *  但「依据页链接」需要合法形状才敢钉：不合法就不钉（退回当前头），绝不猜一个值。 */
+export function selectionFromDraft(draft: {
+  document_version?: string | null
+  source_sha256?: string | null
+}): DocumentSelection {
+  const version = Number(draft?.document_version)
+  const sha = typeof draft?.source_sha256 === 'string' ? draft.source_sha256.trim() : ''
+  return {
+    version: Number.isInteger(version) && version >= 1 ? version : null,
+    sha256: /^[a-f0-9]{64}$/.test(sha) ? sha : null,
+  }
 }
 
 /* ── 登记表单的草稿 ───────────────────────────────────────────────────── */

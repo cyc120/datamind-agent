@@ -34,7 +34,7 @@ import type { FinalResult, SessionMessage, SessionRunResult, SessionSummary } fr
 
 /** 活动会话 id 的落盘键（沿用仓库的 `datamind.` 前缀） */
 export const ACTIVE_STORAGE_KEY = 'datamind.sessions.active'
-/** 历史区折叠状态的落盘键：折叠是「这一屏只想来问问题」的用户偏好，不是一次性状态 */
+/** 侧栏内嵌「会话历史」区的折叠偏好落盘键：默认展开，用户主动折叠后刷新保持。 */
 export const COLLAPSED_STORAGE_KEY = 'datamind.sessions.collapsed'
 /** 每页条数：与后端 Query 的默认值一致（1..50） */
 const PAGE_SIZE = 20
@@ -82,16 +82,20 @@ const busy = ref(false)
 /** 正在删除的会话 id（侧边栏据此禁用该行） */
 const removingId = ref<string | null>(null)
 /**
- * 历史区是否折叠。**默认展开**——主流 AI 应用的历史是默认可见的，把列表藏进一个按钮
- * 会让每次「找回上次的对话」都多一次点击。折叠只是给「这一屏只想来问问题」的用户让出
- * 导航空间，且是持久偏好（落盘）。
+ * 侧栏内嵌「会话历史」区块的折叠态。
+ *
+ * 形态：历史列表常驻在侧栏主导航下方（类似 ChatGPT / Claude），默认展开，一键切换且不顶掉主导航；
+ * 用户可点击区块标题折叠收回空间，偏好落盘在 localStorage（`datamind.sessions.collapsed`）。
+ * 放在模块级单例：落地页深链（`?panel=history`）与收起态侧栏的历史图标都能直接展开并聚焦搜索框。
  */
-const historyCollapsed = ref(readStoredCollapsed())
+const historyCollapsed = ref<boolean>(readStoredCollapsed())
+/** 跨页点「新对话」（例如从 /files、/runs、/governance 点新对话）后，待 MainPage 挂载消费。 */
+const pendingNewChat = ref(false)
 /**
  * 「请展开并聚焦搜索框」的请求序号：+1 即一次请求。
  *
- * 为什么用序号而不是布尔量：连续两次请求（落地页点两次）必须都能触发聚焦，布尔量在
- * 第二次就「已经是 true」而不再变化。搜索框的 DOM 在侧栏组件里，所以这里只发信号，
+ * 为什么用序号而不是布尔量：连续两次请求（落地页点两次或收起态重复触发）必须都能触发聚焦，
+ * 布尔量在第二次就「已经是 true」而不再变化。搜索框的 DOM 在侧栏组件里，所以这里只发信号，
  * 由 SideNav `watch` 它去 `focus()`——组合式函数不碰 DOM。
  */
 const historyFocusSeq = ref(0)
@@ -179,7 +183,6 @@ function persistActive(id: string | null): void {
   }
 }
 
-/** 读回折叠偏好：读不到/被改坏一律当「展开」（历史默认可见） */
 function readStoredCollapsed(): boolean {
   try {
     return localStorage.getItem(COLLAPSED_STORAGE_KEY) === '1'
@@ -188,27 +191,63 @@ function readStoredCollapsed(): boolean {
   }
 }
 
-function setHistoryCollapsed(collapsed: boolean): void {
-  historyCollapsed.value = collapsed
+function persistCollapsed(collapsed: boolean): void {
   try {
-    if (collapsed) localStorage.setItem(COLLAPSED_STORAGE_KEY, '1')
-    else localStorage.removeItem(COLLAPSED_STORAGE_KEY)
+    localStorage.setItem(COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0')
   } catch {
-    /* 同 persistActive：落盘失败不影响本次会话内的状态 */
+    /* 隐私模式/存储被禁：不影响本次会话内的状态 */
   }
 }
 
-function toggleHistory(): void {
+function setHistoryCollapsed(collapsed: boolean): void {
+  historyCollapsed.value = collapsed
+  persistCollapsed(collapsed)
+}
+
+/** 展开内嵌历史区。是否聚焦搜索框由调用方决定（`revealHistory` 会顺带要求聚焦）。 */
+function openHistory(): void {
+  setHistoryCollapsed(false)
+}
+
+/** 折叠内嵌历史区并落盘偏好。 */
+function closeHistory(): void {
+  setHistoryCollapsed(true)
+}
+
+function toggleHistoryCollapsed(): void {
   setHistoryCollapsed(!historyCollapsed.value)
 }
 
 /**
- * 展开历史区并请求聚焦搜索框（落地页「历史对话」按钮、外部深链用）。
- * 顺序固定：先展开再发信号，否则折叠状态下聚焦了一个不可见的输入框。
+ * 展开历史区并请求聚焦搜索框（落地页按钮、外部深链 `?panel=history`、收起态快捷入口用）。
+ * 顺序固定：先展开再发信号，否则会去聚焦一个还没渲染出来的输入框。
+ * 名字保留 `revealHistory`：它是既有调用点（`MainPage`）与既有测试认的入口语义。
  */
 function revealHistory(): void {
-  setHistoryCollapsed(false)
+  openHistory()
   historyFocusSeq.value += 1
+}
+
+function clearError(): void {
+  error.value = ''
+}
+
+function isBusy(): boolean {
+  return Boolean(busyGuard?.())
+}
+
+function notifyBusy(): void {
+  error.value = BUSY_TEXT
+}
+
+function requestNewChat(): void {
+  pendingNewChat.value = true
+}
+
+function consumePendingNewChat(): boolean {
+  if (!pendingNewChat.value) return false
+  pendingNewChat.value = false
+  return true
 }
 
 /** 把服务端返回的 session 合并进列表（改名后 updated_at 变新，按后端排序挪到最前） */
@@ -332,21 +371,27 @@ function loadActive(): Promise<SessionHistory> {
 
 /**
  * 选中一个会话：写 activeId（顺带落盘）并拉 transcript + 最近若干轮富内容。
- * 点已经选中的那一行是 no-op —— 本地这一份是**刚刚流式写进去**的原始富对象
- * （sql_result / citations / industrial_result），比重新拉取的服务端窗口更新、更全
- * （窗口只覆盖最近 RESULT_PAGE_SIZE 轮，且 live 态下窗口里根本还没有这一轮）。
+ * 返回是否允许切换（被 running 守卫拦截时返回 false，调用方据此保留错误可见、不假装已跳转）。
+ * 点已经选中的那一行不做重复拉取（保留本地刚流式写入的富对象），但仍返回 true，
+ * 以便从 /files、/runs 等其它页面点击当前会话时能够正常切回 /app。
  */
-async function select(id: string): Promise<void> {
-  if (!id || activeId.value === id) return
+async function select(id: string): Promise<boolean> {
+  if (!id) return false
   if (busyGuard?.()) {
     error.value = BUSY_TEXT
-    return
+    return false
+  }
+  if (activeId.value === id) {
+    error.value = ''
+    return true
   }
   activeId.value = id
   persistActive(id)
   const hit = sessions.value.find((s) => s.session_id === id)
   if (hit) activeSession.value = hit
+  error.value = ''
   await loadTranscript(id)
+  return true
 }
 
 /**
@@ -611,7 +656,7 @@ export function useSessions() {
     removingId,
     isEmpty,
     noResults,
-    // 历史区（标题 / 折叠 / 聚焦请求）
+    // 内嵌历史区折叠态与聚焦请求
     historyCollapsed,
     historyFocusSeq,
     // 动作
@@ -625,8 +670,16 @@ export function useSessions() {
     rename,
     remove,
     reset,
+    clearError,
+    isBusy,
+    notifyBusy,
+    requestNewChat,
+    consumePendingNewChat,
     setBusyGuard,
-    toggleHistory,
+    setHistoryCollapsed,
+    openHistory,
+    closeHistory,
+    toggleHistoryCollapsed,
     revealHistory,
   }
 }

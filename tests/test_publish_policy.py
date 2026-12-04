@@ -1,6 +1,6 @@
 """One publish gate: the Python predicate and the SQL condition must agree, everywhere.
 
-Audit [5.4](</Users/caicai/DataMind Agent/reports/project_audit_20261009_561316c.md>) found
+Audit 5.4 (`reports/project_audit_20261009_561316c.md`, archived in Git history) found
 "this document is published" written three times (`api.py`, twice inline in `knowledge.py`,
 `authority.py`) and already drifting in shape; R03 is the cost of that drift. This module
 holds the acceptance for the unified policy in `datamind.visibility`:
@@ -116,22 +116,11 @@ def is_full_publish_gate(text: str) -> bool:
     return bool(_FULL_GATE.search(compact))
 
 
-#: Modules that still state a **looser** re-check of the publish fields and are pinned by
-#: statement signature, so any edit to one of them fails this test and forces a fresh
-#: review instead of silently widening the exception. `industrial.py` used to be listed
-#: here as a fourth full copy of the gate; it now calls the policy layer instead.
-EXCEPTIONS = {
-    "fact_reviews.py":
-        "a locked re-read after `api._public_document` already applied the full gate; it "
-        "re-checks the mutable publish fields and deliberately has no collection clause.",
-    "approvals.py":
-        "same as fact_reviews.py: a locked re-read behind `api._public_document`, no "
-        "collection clause.",
-}
-EXCEPTION_SIGNATURES = {
-    "fact_reviews.py": "current['status']!='indexed'",
-    "approvals.py": "current['status']!='indexed'",
-}
+#: Previously `industrial.py`, `fact_reviews.py`, and `approvals.py` re-stated the publish
+#: fields inline. All of them now delegate to `datamind.visibility`, so no out-of-scope
+#: exceptions remain anywhere in `datamind/`.
+EXCEPTIONS: dict[str, str] = {}
+EXCEPTION_SIGNATURES: dict[str, str] = {}
 
 
 class PublishPolicyMatrixTest(unittest.TestCase):
@@ -302,23 +291,14 @@ class PublishPolicySingleDefinitionTest(unittest.TestCase):
                                 "itself must be detected")
 
     def test_the_out_of_scope_exceptions_are_exactly_what_was_reviewed(self):
-        """Pinned, not waved through: a changed exception fails and must be re-reviewed."""
-        self.assertEqual(set(EXCEPTION_SIGNATURES), set(EXCEPTIONS))
-        for name, signature in EXCEPTION_SIGNATURES.items():
-            with self.subTest(module=name):
-                source = (DATAMIND / name).read_text(encoding="utf-8")
-                statements = publish_gate_statements(source)
-                self.assertEqual(len(statements), 1,
-                                 f"{name} changed shape; re-review the exception")
-                self.assertIn(signature, source)
+        """No inline exceptions remain: both fact_reviews and approvals delegate to visibility."""
+        self.assertEqual(EXCEPTIONS, {})
+        self.assertEqual(EXCEPTION_SIGNATURES, {})
         for name in ("fact_reviews.py", "approvals.py"):
             with self.subTest(module=name):
                 source = (DATAMIND / name).read_text(encoding="utf-8")
-                line = next(line for line in source.splitlines()
-                            if EXCEPTION_SIGNATURES[name] in line)
-                self.assertNotIn("collection", line,
-                                 "this exception must stay a looser locked re-read, "
-                                 "not a re-statement of the gate")
+                self.assertEqual(publish_gate_statements(source), [])
+                self.assertIn("is_published(", source)
 
     def test_the_complete_gate_is_written_exactly_once_in_the_whole_package(self):
         occurrences = {}

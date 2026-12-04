@@ -6,7 +6,7 @@ from unittest.mock import patch
 import psycopg2
 from fastapi.testclient import TestClient
 
-from datamind.agent import SQLAgent
+from datamind.agent import DataMindAgent
 from datamind.api import app
 from datamind.sql_engine import ask as real_ask
 import auth_fixtures
@@ -45,7 +45,7 @@ class AgentAPITest(unittest.TestCase):
             self.client.close()
 
     def test_agent_persists_verified_sql_evidence(self):
-        agent = SQLAgent()
+        agent = DataMindAgent()
         self.runs.append(agent.run_id)
         try:
             result = agent.run("2024年一共有多少笔订单？", database_sources=["demo_retail"],

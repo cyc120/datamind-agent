@@ -62,42 +62,43 @@ const previewHref = computed(() => drawingPreviewUrl(props.documentId, props.ver
 
 <style scoped>
 .cad-section {
-  margin: 0 0 22px;
-  padding: 14px 16px;
+  margin: 0 0 20px;
+  padding: 16px 20px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
 .cad-sec-title {
   margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
   display: flex;
   align-items: baseline;
   gap: 10px;
 }
-/* 节标题旁的标签：蓝底白字加粗椭圆（原来是灰字描边） */
 .cad-sec-tag {
-  font-size: 13px;
-  font-weight: 600;
-  color: #ffffff;
-  border: 1px solid transparent;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: var(--color-accent);
-  padding: 2px 9px;
+  background: var(--color-surface-subtle);
+  padding: 1px 9px;
 }
 .cad-hint {
   margin: 0 0 8px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .cad-hint code,
 .cad-links code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-subtle);
   border-radius: 5px;
   padding: 1px 5px;
 }
@@ -106,7 +107,7 @@ const previewHref = computed(() => drawingPreviewUrl(props.documentId, props.ver
   border: 1px solid var(--color-line);
   border-radius: 12px;
   overflow: hidden;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
 }
 .cad-viewer-frame iframe {
   display: block;
@@ -128,7 +129,7 @@ const previewHref = computed(() => drawingPreviewUrl(props.documentId, props.ver
   border-bottom: 1px dashed rgba(37, 99, 235, 0.5);
 }
 .cad-links-note {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 </style>

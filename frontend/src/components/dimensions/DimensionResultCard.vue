@@ -213,68 +213,70 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
    「只声明了部分属性、其余被工具类接管」的怪象（仓库里已出过两次事故）。 */
 .dimr-card {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px;
+  padding: 16px 20px;
+  box-shadow: var(--shadow-card);
 }
 .dimr-head {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-/* 面板标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
 .dimr-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
-/* 徽标统一蓝底白字加粗椭圆；tone-warn 是警告语义色（橙），保留 */
+/* 结论徽标：浅底 + 同色深字 + 细描边 */
 .dimr-badge {
   margin-left: auto;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 3px 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 10px;
   border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border: 1px solid rgba(29, 78, 216, 0.18);
+  background: var(--color-info-soft);
+  color: var(--color-info);
   white-space: nowrap;
 }
 .dimr-tone-info {
-  color: #ffffff;
-  font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  border-color: rgba(29, 78, 216, 0.18);
+  background: var(--color-info-soft);
+  color: var(--color-info);
 }
 .dimr-tone-warn {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: #d97706;
+  border-color: rgba(180, 83, 9, 0.22);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
 }
-/* tone-muted 现在与基础样式等价（保留类名，避免动模板） */
 .dimr-tone-muted {
-  color: #ffffff;
-  font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  border-color: var(--color-line);
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
 }
 .dimr-sub {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   font-size: 13.5px;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .dimr-empty {
   margin: 10px 0 0;
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-body);
   line-height: 1.7;
 }
+/* 阻断态：左侧 2px 语义色条 + 浅底，与页面其它警示同一套。 */
 .dimr-block {
   margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid rgba(217, 119, 6, 0.3);
-  border-radius: 12px;
-  background: rgba(217, 119, 6, 0.06);
+  padding: 8px 12px;
+  border-left: 2px solid var(--color-warn);
+  border-radius: 6px;
+  background: var(--color-warn-soft);
 }
 .dimr-code-row {
   display: flex;
@@ -283,7 +285,7 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
 }
 .dimr-key {
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .dimr-code {
@@ -293,14 +295,17 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
 }
 .dimr-why {
   margin: 8px 0 0;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
 }
 .dimr-caveat {
   margin: 8px 0 0;
-  font-size: 13px;
+  padding: 7px 11px;
+  font-size: 13.5px;
   line-height: 1.7;
+  border-radius: 6px;
+  background: var(--color-info-soft);
   color: var(--color-text);
 }
 /* 一段话里塞了三个结论时改成列表：一条一个结论，前面一个蓝点。
@@ -312,9 +317,9 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .dimr-caveat-list > li {
   position: relative;
@@ -325,10 +330,10 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .dimr-compare {
   margin-top: 10px;
@@ -340,12 +345,13 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
   margin-bottom: 8px;
 }
 .dimr-val {
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--color-text);
   word-break: break-all;
 }
 .dimr-val-flag {
-  color: #2563eb;
+  color: var(--color-accent);
+  font-weight: 600;
 }
 .dimr-grid {
   display: grid;
@@ -355,9 +361,9 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
 }
 .dimr-cell {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 8px;
   padding: 8px 10px;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
 }
 .dimr-cell .dimr-key {
   margin-bottom: 4px;
@@ -368,26 +374,29 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
   margin-top: 14px;
 }
 .dimr-fact {
-  border: 1px dashed var(--color-line);
-  border-radius: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
   padding: 10px 12px;
 }
 .dimr-fact-inner {
-  background: rgba(217, 119, 6, 0.04);
+  background: var(--color-warn-soft);
 }
 .dimr-fact-outer {
-  background: rgba(37, 99, 235, 0.04);
+  background: var(--color-info-soft);
 }
-/* 事实卡标题与其它页统一：蓝色、15px、600（原来是 14px 灰黑） */
+/* 事实卡标题：深色 + 左侧 3px 蓝条，与卡标题同一套。 */
 .dimr-fact-title {
   margin: 0;
-  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .dimr-fact-q {
   margin: 5px 0 0;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-text);
   line-height: 1.7;
 }
@@ -413,7 +422,7 @@ const withinRange = computed(() => comparison.value?.status === 'within_annotati
   color: var(--color-text);
 }
 .dimr-bool-true {
-  color: #e11d48;
+  color: var(--color-danger);
   font-weight: 600;
 }
 </style>

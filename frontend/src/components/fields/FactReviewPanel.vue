@@ -557,21 +557,21 @@ function whenText(iso?: string | null): string {
 /* 类名统一 fp- 前缀（Tailwind v4 @layer utilities 撞名事故的预防措施）。 */
 .fp-panel {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
-  padding: 14px 16px 18px;
-  margin: 8px 0 16px;
+  border-radius: 14px;
+  background: var(--color-surface-subtle);
+  padding: 16px 18px 20px;
+  margin: 10px 0 16px;
 }
 .fp-current {
   border-bottom: 1px solid var(--color-line);
-  padding-bottom: 10px;
-  margin-bottom: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
 }
 .fp-cur-row {
   display: flex;
   align-items: baseline;
   gap: 10px;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 }
 .fp-cur-key {
   flex-shrink: 0;
@@ -589,67 +589,69 @@ function whenText(iso?: string | null): string {
 .fp-muted {
   color: var(--color-muted);
 }
-/* 徽标统一蓝底白字加粗椭圆；tone-warn / tone-bad 是判据（橙/红），保留 */
+/* 语义徽标统一为浅底 + 深字 + 细描边 */
 .fp-badge {
-  font-size: 13px;
-  font-weight: 600;
-  padding: 2px 9px;
+  display: inline-block;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 1px 9px;
   border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
 }
 .fp-badge.tone-ok {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  color: var(--color-ok);
+  font-weight: 600;
+  border-color: rgba(21, 128, 61, 0.2);
+  background: var(--color-ok-soft);
 }
 .fp-badge.tone-warn {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: #d97706;
+  color: var(--color-warn);
+  font-weight: 600;
+  border-color: rgba(180, 83, 9, 0.22);
+  background: var(--color-warn-soft);
 }
 .fp-badge.tone-bad {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: #e11d48;
-}
-/* tone-muted 现在与基础样式等价（保留类名，避免动模板） */
-.fp-badge.tone-muted {
-  color: #ffffff;
+  color: var(--color-danger);
   font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+  border-color: rgba(190, 18, 60, 0.22);
+  background: var(--color-danger-soft);
+}
+.fp-badge.tone-muted {
+  color: var(--color-muted);
+  font-weight: 500;
+  border-color: var(--color-line);
+  background: var(--color-surface-sunken);
 }
 .fp-honesty {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 3px;
   font-size: 13px;
-  line-height: 1.7;
-  color: var(--color-text);
+  line-height: 1.65;
+  color: var(--color-muted);
 }
-/* 每条前面一个蓝点（与 FieldsPage 的 .fields-note 同一套写法）。 */
 .fp-honesty > li {
   position: relative;
-  padding-left: 15px;
+  padding-left: 14px;
 }
 .fp-honesty > li::before {
   content: '';
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .fp-honesty b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .fp-cols {
   display: grid;
@@ -659,26 +661,27 @@ function whenText(iso?: string | null): string {
 .fp-col {
   min-width: 0;
 }
-/* 两栏小标题与其它页统一：蓝色、15px、600（原来是 14px 灰黑） */
 .fp-h {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .fp-list {
   list-style: none;
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .fp-item {
   border: 1px solid var(--color-line);
   border-radius: 12px;
   background: var(--color-panel);
-  padding: 8px 10px;
+  padding: 11px 13px;
+  box-shadow: var(--shadow-xs);
 }
 .fp-item-head {
   display: flex;
@@ -691,43 +694,44 @@ function whenText(iso?: string | null): string {
   font-weight: 600;
   color: var(--color-text);
 }
-/* 标签统一蓝底白字加粗椭圆；is-current（绿）/ is-legacy（橙）是判据，保留 */
 .fp-tag {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #ffffff;
-  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-muted);
+  border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: var(--color-accent);
+  background: var(--color-surface-sunken);
   padding: 1px 8px;
 }
-/* 「当前有效/历史记录」是判据（绿/橙），颜色保留；
-   但基础样式现在是蓝底，必须自带浅底，否则会变成「蓝底绿字 / 蓝底橙字」。 */
 .fp-tag.is-current {
-  background: rgba(22, 163, 74, 0.10);
-  color: #16a34a;
-  border-color: rgba(22, 163, 74, 0.35);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+  border-color: rgba(21, 128, 61, 0.22);
+  font-weight: 600;
 }
 .fp-tag.is-legacy {
-  background: #d97706;
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+  font-weight: 600;
+  border-color: rgba(180, 83, 9, 0.22);
 }
 .fp-item-when {
   margin-left: auto;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
   color: var(--color-muted);
   font-variant-numeric: tabular-nums;
 }
 .fp-item-meta {
   margin: 4px 0 0;
-  font-size: 12.5px;
-  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-muted);
   word-break: break-all;
 }
 .fp-item-reason {
   margin: 6px 0 0;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
   white-space: pre-wrap;
@@ -736,112 +740,129 @@ function whenText(iso?: string | null): string {
   margin: 0 0 10px;
   font-size: 12.5px;
   line-height: 1.6;
-  color: var(--color-text);
+  color: var(--color-muted);
   word-break: break-word;
 }
 .fp-form,
 .fp-blocked {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: #ffffff;
-  padding: 10px 12px 12px;
+  border-radius: 14px;
+  background: var(--color-panel);
+  padding: 14px 16px 16px;
+  box-shadow: var(--shadow-card);
 }
-/* 表单标题与其它页统一：蓝色、15px、600（原来是 13.5px 灰黑，属离群值） */
 .fp-form-title {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .fp-identity {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   font-size: 12.5px;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .fp-decisions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .fp-decision {
   font: inherit;
   font-size: 13.5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--color-line);
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
   background: var(--color-panel);
   color: var(--color-body);
   cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
-.fp-decision.is-on {
+.fp-decision:hover {
   border-color: var(--color-accent);
   color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.08);
+}
+.fp-decision.is-on {
+  border-color: rgba(29, 78, 216, 0.42);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  font-weight: 600;
 }
 .fp-reason {
   width: 100%;
   box-sizing: border-box;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.6;
-  padding: 8px 10px;
-  border: 1px solid var(--color-line);
+  padding: 8px 11px;
+  border: 1px solid var(--color-line-strong);
   border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
   resize: vertical;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 .fp-reason:focus {
   outline: none;
-  border-color: rgba(37, 99, 235, 0.45);
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 .fp-hint,
 .fp-empty {
   margin: 6px 0 0;
   font-size: 12.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .fp-error {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #e11d48;
+  color: var(--color-danger);
 }
 .fp-notice {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #16a34a;
+  color: var(--color-ok);
 }
 .fp-warn {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  border-left: 2px solid var(--color-warn);
+  background: var(--color-warn-soft);
   font-size: 13px;
-  line-height: 1.7;
-  color: #d97706;
+  line-height: 1.65;
+  color: var(--color-warn);
 }
 .fp-blocked-text {
   margin: 0 0 6px;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.75;
   color: var(--color-body);
 }
-/* 提交按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .fp-submit {
-  margin-top: 10px;
+  margin-top: 12px;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  padding: 6px 18px;
-  border-radius: 999px;
+  padding: 7px 18px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .fp-submit:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-accent-hover);
   color: #ffffff;
 }
 .fp-submit:disabled {

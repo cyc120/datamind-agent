@@ -1,37 +1,8 @@
 <script setup lang="ts">
-/**
- * Wiki 词条深链页（`/#/wiki/:entryId`，契约 docs/WIKI_API.md §9.1 的路由冻结行）。
- *
- * 这一页是「词条正文的直接入口」（`WIKI_DOMAIN.md` §8 第 8 条：默认入口反转后，
- * `/#/wiki` 给关系图，正文由深链直接打开）。它同时承担契约里四件必须照实做的事：
- *
- *   1. **刷新后仍停在同一词条与同一版本**（§8.1）：版本写在 `?revision=wrev-…`，
- *      页面初始化时**读取地址栏**决定请求哪个版本，而不是先写死再补地址栏。
- *   2. **窄屏分步切换**（§7.2）：窄屏把"关系图"和"详情"拆成两步，同一时刻只挂一个；
- *      但"来源证据"与"运行轨迹"在窄屏**仍然必须可达** —— 它们不是被隐藏的图层，
- *      而是详情这一步里可聚焦的区块（`?step=` 不参与状态，避免多一份会漂移的真相）。
- *   3. **返回关系图并保留原选中词条**（§7.2 最小要求 2）：返回链接带 `?select=<id>`，
- *      由 WikiPage 注入回组件。用 `router.resolve` 生成真实 `href` 再 `@click.prevent`：
- *      中键/新标签页打开也能用，而左键不触发整页刷新。
- *   4. **失败与"没有数据"绝不互相冒充**（§8.2 纪律 1）：错误码逐条给出中文解释，
- *      读取失败不显示空态文案；`WIKI_LOAD_FAILED` 与"确实没有证据"是两句不同的话。
- *
- * ⚠ 为什么不复用 `api/client.ts`：本页需要的 #3（版本详情）与 #4（版本历史）两个读接口
- * 当时**没有**在前端封装里（client.ts 只封装了 #1/#2/#6/#7/#8），而本次改动被明确限定
- * 不许改 `client.ts` / `types.ts`。所以这里用一个 15 行的本地读内核：与 client.ts 的
- * `apiError` 同一套错误信封解析（`{"detail":{"error_code","message","hint"}}`，框架 422 是
- * 数组形态），并把 `{data, meta, paging, warnings}` 统一拆开 —— 注意 #3/#4 的后端实现
- * **没有**套信封，而 #7 套了，所以 `unwrap()` 两种形状都认（这不是猜，是两处实现的差异）。
- *
- * ⚠ 类名一律 `wk-` 前缀：Tailwind v4 的 @layer utilities 会生成同名工具类，
- * `.collapse`（visibility:collapse）与 `.table-caption`（display:table-caption）已经各坑过
- * 一次；`wk-` 不落在任何工具类的名字空间里，构建产物里也已核对无同名工具类。
- */
+import { useWikiRequests } from '../components/wiki/wikiRequests'
+/** 工作台内的词条阅读区。条目、版本及返回地址由 Wiki 工作区统一管理。 */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 
-import SideNav from '../components/SideNav.vue'
-import WikiForceGraph from '../components/wiki/WikiForceGraph.vue'
 import { renderMarkdown } from '../components/wiki/markdown'
 import { wikiEntryExportUrl, wikiEntryGraph, wikiEntryProvenance } from '../api/client'
 import type {
@@ -49,74 +20,16 @@ import type {
   WikiTraceEventSummary,
 } from '../api/types'
 
-const route = useRoute()
-const router = useRouter()
+const group = useWikiRequests()
 
-/* ── 1) 本地读内核（见文件头：为什么不能走 client.ts）────────────────────── */
+const props = defineProps<{ id: string; fixedRevision: string; graphHref: string }>()
+const emit = defineEmits<{
+  back: []
+  read: [id: string, revision?: string]
+  version: [revision: string]
+}>()
 
-type WikiError = Error & { errorCode?: string; status?: number }
-
-/** 拆信封：#3/#4 返回裸对象，#7 返回 `{data, meta, paging, warnings}`，两种都认。 */
-interface WikiRead<T> {
-  data: T
-  meta: Record<string, any> | null
-  paging: Record<string, any> | null
-  warnings: string[]
-}
-
-function unwrap<T>(body: any): WikiRead<T> {
-  const enveloped =
-    body && typeof body === 'object' && 'data' in body &&
-    ('meta' in body || 'paging' in body || 'warnings' in body)
-  if (!enveloped) {
-    return { data: body as T, meta: null, paging: null, warnings: [] }
-  }
-  return {
-    data: body.data as T,
-    meta: body.meta ?? null,
-    paging: body.paging ?? null,
-    warnings: Array.isArray(body.warnings) ? body.warnings.map(String) : [],
-  }
-}
-
-/** 与 client.ts 的 `apiError` 同形：错误码优先取 `detail.error_code`，框架 422 折成一行。 */
-async function toWikiError(res: Response, name: string): Promise<WikiError> {
-  let message = ''
-  let code = ''
-  try {
-    const body = await res.json()
-    const detail = body?.detail
-    if (typeof detail === 'string') {
-      message = detail
-    } else if (Array.isArray(detail)) {
-      code = 'VALIDATION_ERROR'
-      message = detail
-        .map((item: any) => {
-          const loc = Array.isArray(item?.loc) ? item.loc.filter((k: any) => k !== 'body').join('.') : ''
-          const msg = typeof item?.msg === 'string' ? item.msg : JSON.stringify(item)
-          return loc ? `${loc}: ${msg}` : msg
-        })
-        .join('; ')
-    } else if (detail && typeof detail === 'object') {
-      code = typeof detail.error_code === 'string' ? detail.error_code : ''
-      const hint = typeof detail.hint === 'string' && detail.hint ? ` ${detail.hint}` : ''
-      const extra = detail.details != null ? ` ${JSON.stringify(detail.details)}` : ''
-      message = `${code || (typeof detail.message === 'string' ? detail.message : JSON.stringify(detail))}${hint}${extra}`
-    }
-  } catch {
-    /* 空体 / 非 JSON：message 留空，下面回落到状态码 */
-  }
-  const err = new Error(message || `${name} HTTP ${res.status}`) as WikiError
-  err.errorCode = code || `HTTP_${res.status}`
-  err.status = res.status
-  return err
-}
-
-async function readWiki<T>(path: string): Promise<WikiRead<T>> {
-  const res = await fetch(path, { headers: { Accept: 'application/json' } })
-  if (!res.ok) throw await toWikiError(res, path)
-  return unwrap<T>(await res.json())
-}
+import { readWiki, type WikiError } from '../components/wiki/readWiki'
 
 /* ── 2) 错误与原因码的**中文解释表** ───────────────────────────────────────
    覆盖面按契约 §8.1 的七类失败场景逐条对齐（加载失败 / 无权限 / 无证据 / 引用失效 /
@@ -303,14 +216,9 @@ function prettyJson(value: unknown): string {
 
 /* ── 4) 路由参数与版本 ───────────────────────────────────────────────────── */
 
-function firstParam(value: unknown): string {
-  const raw = Array.isArray(value) ? value[0] : value
-  return typeof raw === 'string' ? raw.trim() : ''
-}
+const entryId = computed(() => props.id)
+const requestedRevisionId = computed(() => props.fixedRevision)
 
-const entryId = computed(() => firstParam(route.params.entryId))
-/** 地址栏里的版本就是**请求的**版本（刷新/分享都停在这一个版本上） */
-const requestedRevisionId = computed(() => firstParam(route.query.revision))
 
 /* ── 5) 数据 ─────────────────────────────────────────────────────────────── */
 
@@ -385,11 +293,12 @@ async function load(): Promise<void> {
 
   // 四个请求各自独立：正文（必需）之外的三个失败**不影响**正文渲染，
   // 但它们各自必须显式报错 —— 把"读不到证据"显示成"没有证据"就是伪造结论。
+  const detailRead = readWiki<WikiEntryDetailData>(detailPath, group)
   const [detailResult, revisionsResult, provenanceResult, neighborhoodResult] = await Promise.allSettled([
-    readWiki<WikiEntryDetailData>(detailPath),
-    readWiki<RevisionListData>(`/v1/wiki/entries/${encodeURIComponent(id)}/revisions?limit=50`),
-    wikiEntryProvenance(id, { revision_id: rev || undefined, limit: 200 }),
-    wikiEntryGraph(id, { depth: 1, limit: 50 }),
+    detailRead,
+    readWiki<RevisionListData>(`/v1/wiki/entries/${encodeURIComponent(id)}/revisions?limit=50`, group),
+    detailRead.then(result => result.data.revision ? wikiEntryProvenance(id, { revision_id: result.data.revision.revision_id, limit: 200 }, group) : null),
+    wikiEntryGraph(id, { depth: 1, limit: 50 }, group),
   ])
 
   if (token !== loadToken) return // 期间又导航了：丢弃这次结果
@@ -425,6 +334,8 @@ async function load(): Promise<void> {
   if (provenanceResult.status === 'rejected') {
     provenance.value = null
     partErrors.value.provenance = provenanceResult.reason as WikiError
+  } else if (!provenanceResult.value) {
+    provenance.value = null
   } else {
     provenance.value = provenanceResult.value.data
     provenanceMeta.value = {
@@ -446,73 +357,22 @@ async function load(): Promise<void> {
 
 watch([entryId, requestedRevisionId], () => void load(), { immediate: true })
 
-/* ── 6) 窄屏分步切换（契约 §7.2：关系图与详情分步，但来源/轨迹仍可达）────── */
+const backLink = ref<HTMLAnchorElement | null>(null)
+onMounted(() => backLink.value?.focus({ preventScroll: true }))
+onBeforeUnmount(() => { loadToken++ })
 
-const narrow = ref(false)
-let mql: MediaQueryList | null = null
-const step = ref<'entry' | 'graph'>('entry')
-const bodyEl = ref<HTMLElement | null>(null)
-
-function onNarrowChange(event: MediaQueryListEvent | MediaQueryList): void {
-  narrow.value = event.matches
-}
-
-onMounted(() => {
-  mql = window.matchMedia('(max-width: 1100px)')
-  onNarrowChange(mql)
-  mql.addEventListener?.('change', onNarrowChange)
-})
-
-onBeforeUnmount(() => {
-  mql?.removeEventListener?.('change', onNarrowChange)
-  mql = null
-})
-
-/** 窄屏时只挂一步；宽屏两步并排。关系图**离开就卸载**（契约 §9.3 第 1 条：离开即停算）。 */
-const showGraph = computed(() => (narrow.value ? step.value === 'graph' : true))
-const showDetail = computed(() => (narrow.value ? step.value === 'entry' : true))
-
-/** 切换步骤时回到顶部，否则窄屏下会停在"上一步滚到一半"的位置 */
-function goStep(next: 'entry' | 'graph'): void {
-  step.value = next
-  bodyEl.value?.scrollTo({ top: 0 })
-}
-
-/* ── 7) 组件内的导航 ─────────────────────────────────────────────────────── */
-
-/** 图里选中的节点（进入关系图那一步时预置为当前词条；点别的节点只改选中，不跳转） */
-const graphSelected = ref<string | null>(entryId.value)
-watch(entryId, (value) => {
-  graphSelected.value = value || null
-})
-
-const graphHref = computed(
-  () => router.resolve({ path: '/wiki', query: { select: entryId.value } }).href,
-)
-
-/** 返回关系图（保留选中）：左键走 router（不整页刷新），中键仍可用 href 新开标签 */
 function backToGraph(): void {
-  void router.push({ path: '/wiki', query: { select: entryId.value } })
+  emit('back')
 }
-
-function openEntry(nextEntryId: string): void {
-  if (!nextEntryId) return
-  void router.push({ name: 'wiki-entry', params: { entryId: nextEntryId } })
+function openEntry(id: string): void {
+  if (id) emit('read', id)
 }
-
-/** 版本选择写进地址栏（push：后退键能退回上一个版本，符合"版本也是位置"的直觉） */
-function selectRevision(value: string): void {
-  const query: Record<string, string> = {}
-  if (value) query.revision = value
-  void router.push({ name: 'wiki-entry', params: { entryId: entryId.value }, query })
+function selectRevision(revision: string): void {
+  emit('version', revision)
 }
 
 function onRevisionChange(event: Event): void {
   selectRevision(String((event.target as HTMLSelectElement).value || ''))
-}
-
-function backToChat(): void {
-  void router.push('/app')
 }
 
 function reload(): void {
@@ -648,16 +508,17 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 
 <template>
   <div class="wk-shell" data-testid="wiki-entry-page">
-    <SideNav @new-chat="backToChat" />
+
 
     <div class="wk-center">
+
       <!-- ── 顶栏：返回关系图（保留选中）+ 词条身份 + 版本 + 导出 ───────────── -->
       <header class="wk-head">
         <div class="wk-head-top">
           <!-- 返回入口用 <a> + @click.prevent：中键/新标签页可用，左键不整页刷新（见 backToGraph） -->
-          <a class="wk-btn wk-btn-ghost" :href="graphHref" data-testid="back-to-graph"
+          <a ref="backLink" class="wk-btn wk-btn-ghost" :href="graphHref" data-testid="back-to-graph"
              title="返回当前授权范围图，并保留本词条的选中状态" @click.prevent="backToGraph">
-            ← 关系图
+            ← 返回关系图
           </a>
           <h1 class="wk-title" data-testid="wiki-entry-title">
             {{ entry?.title || (loading ? '词条读取中…' : '词条')
@@ -696,22 +557,9 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
         </p>
 
         <div class="wk-toolbar">
-          <label class="wk-field">
-            <span class="wk-field-label">版本</span>
-            <!-- 版本写在 query 上：刷新与分享都停在同一词条与同一版本（契约 §8.1） -->
-            <select class="wk-select" data-testid="revision-select"
-                    :value="requestedRevisionId"
-                    @change="onRevisionChange">
-              <option value="">当前发布头（不指定版本）</option>
-              <option v-for="row in revisions" :key="row.revision_id" :value="row.revision_id">
-                {{ revisionOptionText(row) }}
-              </option>
-            </select>
-          </label>
-
           <a class="wk-btn" :href="exportHref" data-testid="export-link"
              title="按当前版本导出 Markdown（导出与页面走同一个授权投影）">导出 Markdown</a>
-          <button class="wk-btn" type="button" data-testid="reload-entry" :disabled="loading" @click="reload">
+          <button class="wk-btn wk-btn-ghost" type="button" data-testid="reload-entry" :disabled="loading" @click="reload">
             {{ loading ? '读取中…' : '重新读取' }}
           </button>
         </div>
@@ -727,7 +575,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
         </p>
       </header>
 
-      <div ref="bodyEl" class="wk-body">
+      <div class="wk-body">
         <!-- ── 整页失败：明确说明，且**不**显示空态文案 ─────────────────── -->
         <section v-if="pageError" class="wk-card wk-card-error" role="alert" data-testid="entry-error">
           <h2 class="wk-card-title">{{ errorCopy(pageError.code).title }}</h2>
@@ -754,92 +602,10 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
         <p v-else-if="loading && !entry" class="wk-loading">正在读取词条与来源…</p>
 
         <template v-else>
-          <!-- ── 窄屏：关系图 / 详情 分步切换（宽屏两步并排，不显示这条切换栏）── -->
-          <nav v-if="narrow" class="wk-steps" role="tablist" aria-label="关系图与详情分步切换">
-            <button
-              class="wk-step"
-              :class="{ 'is-active': step === 'entry' }"
-              type="button"
-              role="tab"
-              data-testid="step-entry"
-              :aria-selected="step === 'entry'"
-              @click="goStep('entry')"
-            >
-              ① 词条详情<small>正文 · 来源证据 · 运行轨迹</small>
-            </button>
-            <button
-              class="wk-step"
-              :class="{ 'is-active': step === 'graph' }"
-              type="button"
-              role="tab"
-              data-testid="step-graph"
-              :aria-selected="step === 'graph'"
-              @click="goStep('graph')"
-            >
-              ② 当前授权范围图<small>选中本词条，可继续探索</small>
-            </button>
-          </nav>
-
-          <!-- 始终单栏：原来宽屏会走 .is-split 变成「46% | 1fr」两栏，
-               结果左边关系图被压窄、图谱设置的浮层还压在图上，
-               右边的「三套状态」「词条正文」又都是长文字，挤在半宽里很挤。
-               这页各块内容量都不小，单栏依次排列更好读。（与尺寸页、图谱页同样的处理。） -->
           <div class="wk-cols">
-            <!-- ══ 关系图一步 ══ -->
-            <section v-if="showGraph" class="wk-col" data-testid="graph-column">
-              <h2 class="wk-col-title">当前授权范围图</h2>
-              <ul class="wk-note-list">
-                <li>这里嵌的是<strong>当前授权范围图</strong>，不是全库全图，也不是「这个词条的全库邻居」。</li>
-                <li>进入这一步时已经预选了这个词条，可以直接看它在<strong>已加载</strong>集合里的位置。</li>
-                <li>点别的节点只改选中；点「打开详情」才跳转到那个词条的详情页。</li>
-                <li>这个词条自己的邻域统计在详情的「关系」卡片里，两个口径分开说，不混成一个数字。</li>
-                <li>离开这一步会卸载关系图，布局计算随之停止，不会留在后台继续算。</li>
-              </ul>
-              <WikiForceGraph
-                v-model:selectedEntryId="graphSelected"
-                height="min(56vh, 620px)"
-                @open-entry="openEntry"
-              />
-            </section>
-
-            <!-- ══ 详情一步 ══ -->
-            <section v-if="showDetail" class="wk-col" data-testid="detail-column">
+            <section class="wk-col" data-testid="detail-column">
               <!-- 三套状态：分别显示、不合并（契约 §7.1 / §5.4 的逐条禁令） -->
-              <section class="wk-card" data-testid="status-card">
-                <h2 class="wk-card-title">
-                  三套状态<span class="wk-card-note">分别来自三个独立字段，不合并成一个"总状态"</span>
-                </h2>
-                <dl class="wk-kv">
-                  <dt>发布流程状态（词条当前值）</dt>
-                  <dd data-testid="status-publication">{{ statusLabel(entry?.status?.publication) }}</dd>
-                  <dt>主张核验状态（词条当前值）</dt>
-                  <dd data-testid="status-assertion">{{ statusLabel(entry?.status?.assertion) }}</dd>
-                  <dt>来源有效性（词条当前值）</dt>
-                  <dd data-testid="status-validity">{{ statusLabel(entry?.status?.source_validity) }}</dd>
-                  <dt>本版本记录的状态快照</dt>
-                  <dd data-testid="status-revision">
-                    {{ revision ? statusLabel(revision.publication_status) : '（没有版本对象）' }}
-                    <span class="wk-note-inline">
-                      历史版本只带它自己记录的状态。把当前状态贴到历史版本上，等于用新事实改写历史的读取结果。
-                    </span>
-                  </dd>
-                  <dt>业务键人工确认</dt>
-                  <dd>{{ statusLabel(entry?.confirmation) }}</dd>
-                </dl>
-
-                <details v-if="entry?.business_key" class="wk-folds">
-                  <summary>业务键原值（不做归一展示）</summary>
-                  <dl class="wk-kv">
-                    <dt>space_id</dt><dd>{{ entry.business_key.space_id }}</dd>
-                    <dt>namespace</dt><dd>{{ entry.business_key.namespace }}</dd>
-                    <dt>entry_type</dt><dd>{{ entry.business_key.entry_type }}</dd>
-                    <dt>key_part</dt><dd class="wk-mono">{{ prettyJson(entry.business_key.key_part) }}</dd>
-                    <dt>confirmation</dt><dd>{{ statusLabel(entry.business_key.confirmation) }}</dd>
-                  </dl>
-                </details>
-              </section>
-
-              <!-- 正文 -->
+              <article class="reader-primary">
               <section class="wk-card" data-testid="body-card">
                 <h2 class="wk-card-title">
                   词条正文<span class="wk-card-note">与版本一一对应；同一 revision_id 的任何请求逐字节一致</span>
@@ -1005,11 +771,14 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
                 </p>
                 <template v-else-if="neighborhood">
                   <p class="wk-note" data-testid="neighborhood-line">{{ neighborhoodLine }}</p>
-                  <p class="wk-note">
-                    邻域与空间图是两个不同的口径：这里算的是<strong>这一个词条</strong>在授权范围内的邻居
-                    （只取一层，每批 50 个）；空间图是<strong>整个授权范围</strong>的一页。
-                    两者都只统计当前授权、当前图层、已加载的对象。
-                  </p>
+                  <details class="wk-folds">
+                    <summary>邻域与空间图的口径区别</summary>
+                    <p class="wk-note">
+                      邻域与空间图是两个不同的口径：这里算的是<strong>这一个词条</strong>在授权范围内的邻居
+                      （只取一层，每批 50 个）；空间图是<strong>整个授权范围</strong>的一页。
+                      两者都只统计当前授权、当前图层、已加载的对象。
+                    </p>
+                  </details>
                   <ul v-if="neighborEntries.length" class="wk-chips">
                     <li v-for="item in neighborEntries" :key="item.id">
                       <button class="wk-chip" type="button" @click="openEntry(item.id)">{{ item.title }}</button>
@@ -1020,6 +789,55 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
               </section>
 
               <!-- 来源证据 -->
+              </article><aside class="reader-aside" aria-label="版本与出处"><section class="wk-card"><label class="wk-field">
+            <span class="wk-field-label">版本</span>
+            <!-- 版本写在 query 上：刷新与分享都停在同一词条与同一版本（契约 §8.1） -->
+            <select class="wk-select" data-testid="revision-select"
+                    :value="requestedRevisionId"
+                    @change="onRevisionChange">
+              <option value="">当前发布头（不指定版本）</option>
+              <option v-for="row in revisions" :key="row.revision_id" :value="row.revision_id">
+                {{ revisionOptionText(row) }}
+              </option>
+            </select>
+          </label>
+
+</section>
+              <section class="wk-card" data-testid="status-card">
+                <h2 class="wk-card-title">
+                  三套状态<span class="wk-card-note">分别来自三个独立字段，不合并成一个"总状态"</span>
+                </h2>
+                <dl class="wk-kv">
+                  <dt>发布流程状态（词条当前值）</dt>
+                  <dd data-testid="status-publication">{{ statusLabel(entry?.status?.publication) }}</dd>
+                  <dt>主张核验状态（词条当前值）</dt>
+                  <dd data-testid="status-assertion">{{ statusLabel(entry?.status?.assertion) }}</dd>
+                  <dt>来源有效性（词条当前值）</dt>
+                  <dd data-testid="status-validity">{{ statusLabel(entry?.status?.source_validity) }}</dd>
+                  <dt>本版本记录的状态快照</dt>
+                  <dd data-testid="status-revision">
+                    {{ revision ? statusLabel(revision.publication_status) : '（没有版本对象）' }}
+                    <span class="wk-note-inline">
+                      历史版本只带它自己记录的状态。把当前状态贴到历史版本上，等于用新事实改写历史的读取结果。
+                    </span>
+                  </dd>
+                  <dt>业务键人工确认</dt>
+                  <dd>{{ statusLabel(entry?.confirmation) }}</dd>
+                </dl>
+
+                <details v-if="entry?.business_key" class="wk-folds">
+                  <summary>业务键原值（不做归一展示）</summary>
+                  <dl class="wk-kv">
+                    <dt>space_id</dt><dd>{{ entry.business_key.space_id }}</dd>
+                    <dt>namespace</dt><dd>{{ entry.business_key.namespace }}</dd>
+                    <dt>entry_type</dt><dd>{{ entry.business_key.entry_type }}</dd>
+                    <dt>key_part</dt><dd class="wk-mono">{{ prettyJson(entry.business_key.key_part) }}</dd>
+                    <dt>confirmation</dt><dd>{{ statusLabel(entry.business_key.confirmation) }}</dd>
+                  </dl>
+                </details>
+              </section>
+
+              <!-- 正文 -->
               <section class="wk-card" data-testid="evidence-card">
                 <h2 class="wk-card-title">
                   来源证据<span class="wk-card-note">定位逐项给出；不可解析时写"定位不可用"</span>
@@ -1261,6 +1079,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
                   最后更新 {{ whenText(entry?.updated_at) || '（字段缺失）' }}
                 </p>
               </section>
+              </aside>
             </section>
           </div>
         </template>
@@ -1274,8 +1093,9 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 
 .wk-shell {
   display: flex;
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
+  container-type: inline-size;
   overflow: hidden;
   background: var(--color-void);
 }
@@ -1294,6 +1114,8 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   flex-shrink: 0;
   padding: 20px 28px 16px;
   border-bottom: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
 }
 
 .wk-head-top {
@@ -1303,18 +1125,18 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   flex-wrap: wrap;
 }
 
-/* 标题与「模型接入」页一致：蓝色、15px、600（原来是 16px 灰黑，属离群值） */
 .wk-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.015em;
 }
 /* 标题后的「（数据合成）」括注：只在本词条 demo_data 为真时出现，颜色跟标题同色但降一档字重与字号，不抢标题。 */
 .wk-title-note {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 400;
-  color: var(--color-body);
+  color: var(--color-muted);
 }
 
 /* 状态标签：原来紧贴标题，现在单独一行。 */
@@ -1324,8 +1146,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   gap: 8px;
   margin-top: 10px;
 }
-/* 元信息：词条 / 类型 / 分类 三格横排，标签在上、取值在下，不再用 · 串成一行。 */
-/* 三行：每项占一行，标签在左、取值在右（原来三格横排，用户要求改成三行）。 */
+/* 三行：每项占一行，标签在左、取值在右。 */
 .wk-sub {
   display: flex;
   flex-direction: column;
@@ -1344,39 +1165,28 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-sub-key {
   flex: 0 0 auto;
   min-width: 2.4em;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-accent);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
 }
-/* 三行取值统一成同一种样式：都是正文字体、黑色、可换行。原来词条那行是 code 框（浅底 + 等宽），另两行是纯文本。 */
+/* 三行取值统一成同一种样式：都是正文字体、黑色、可换行。 */
 .wk-sub-val {
   min-width: 0;
   word-break: break-all;
   font-variant-numeric: tabular-nums;
 }
 
-
-/* 口径标签统一蓝底白字加粗椭圆（原来是灰底描边）；-demo 是警告语义色，保留 */
 .wk-tag {
   display: inline-block;
-  padding: 1px 8px;
-  border: 1px solid transparent;
+  padding: 1px 9px;
+  border: 1px solid rgba(29, 78, 216, 0.16);
   border-radius: 999px;
-  background: var(--color-accent);
-  color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 600;
+  background: var(--color-info-soft);
+  color: var(--color-info);
+  font-size: 13.5px;
+  font-weight: 500;
   line-height: 1.6;
   white-space: nowrap;
-}
-
-/* 演示数据标记：橙色是警告语义，保留；但基础样式现在是蓝底，必须自带浅橙底，
-   否则会变成「蓝底橙字」（灰/橙字压蓝底读不出来）。与 .fields-badge.is-warn 同一写法。 */
-.wk-tag-demo {
-  border-color: transparent;
-  background: #d97706;
-  color: #ffffff;
-  font-weight: 600;
 }
 
 .wk-toolbar {
@@ -1388,54 +1198,65 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-field {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
 }
 
 .wk-field-label {
-  font-size: 13px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .wk-select {
-  max-width: 340px;
-  padding: 5px 8px;
-  border: 1px solid var(--color-line);
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--color-line-strong);
   border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
   font-family: inherit;
   font-size: 13.5px;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 .wk-select:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
-/* 工具条按钮统一蓝底白字加粗椭圆（原来是白底细描边）；ghost 变体与基础等价 */
 .wk-btn {
   padding: 5px 14px;
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--color-accent);
   color: #ffffff;
+  box-shadow: var(--shadow-xs);
   font-family: inherit;
   font-size: 13.5px;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 
 .wk-btn:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-accent-hover);
   color: #ffffff;
 }
 
 .wk-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-ring);
   outline-offset: 1px;
 }
 
@@ -1445,32 +1266,39 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   cursor: not-allowed;
 }
 
-/* ghost 变体与基础样式等价（保留类名，避免动模板） */
+/* 返回关系图是**次级**操作：中性白底描边按钮，不与主操作抢同一个饱和蓝。 */
 .wk-btn-ghost {
-  background: var(--color-accent);
-  color: #ffffff;
+  background: var(--color-panel);
+  color: var(--color-body);
+  border-color: var(--color-line-strong);
+  font-weight: 500;
+}
+.wk-btn-ghost:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .wk-hint-inline {
   margin: 10px 0 0;
-  font-size: 12.5px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
 
 .wk-code {
-  padding: 1px 5px;
+  padding: 1px 6px;
   border: 1px solid var(--color-line);
   border-radius: 5px;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   color: var(--color-body);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
   word-break: break-all;
 }
 
 .wk-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
   word-break: break-all;
 }
 
@@ -1484,62 +1312,15 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 
 .wk-loading {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 
 /* 窄屏分步切换：页面级切换栏（不是卡片里的小控件） */
-.wk-steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.wk-step {
-  flex: 1 1 220px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-panel);
-  color: var(--color-body);
-  font-family: inherit;
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.wk-step small {
-  font-size: 12.5px;
-  color: var(--color-text);
-}
-
-.wk-step.is-active {
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-  font-weight: 500;
-}
-
-.wk-step:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .wk-cols {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-
-/* 宽屏：关系图与详情并排（窄屏才会走上面的分步切换） */
-.wk-cols.is-split {
-  display: grid;
-  grid-template-columns: minmax(0, 46%) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
 }
 
 .wk-col {
@@ -1549,29 +1330,21 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   min-width: 0;
 }
 
-/* 两栏标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
-.wk-col-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-accent);
-}
-
 .wk-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 16px 18px;
   background: var(--color-panel);
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-card);
 }
 
 .wk-card-error {
-  border-color: rgba(225, 29, 72, 0.4);
+  border-color: rgba(190, 18, 60, 0.34);
 }
 
-/* 卡片标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
 .wk-card-title {
   display: flex;
   flex-wrap: wrap;
@@ -1580,63 +1353,35 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 
 .wk-card-note {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 400;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 
-/* 子标题与其它页统一：蓝色、15px、600（原来是 13.5px 灰黑，属离群值） */
 .wk-sub-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 6px 0 0;
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 
 .wk-note {
   margin: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
-}
-
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 WikiPage 的 .wk-note-list 同一套写法）。
-   类名前缀 wk- 不会撞 Tailwind 工具类。 */
-.wk-note-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--color-body);
-}
-.wk-note-list > li {
-  position: relative;
-  padding-left: 15px;
-}
-.wk-note-list > li::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 0.62em;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--color-accent);
-}
-.wk-note-list strong {
-  color: var(--color-text);
 }
 
 .wk-note-inline {
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 
@@ -1644,30 +1389,27 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   margin: 0;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #b91c1c;
+  color: var(--color-danger);
   word-break: break-word;
 }
 
-/* 浅底错误/警告条：保持浅底（红/橙是判据），只把圆角收敛到 12px */
-/* 去框：改左侧 2px 红细条 + 黑色正文。原来这里是「描边 + 圆角 + 浅底」的卡片，与全站其它提示块不统一；红作为语义保留在细线上。 */
 .wk-error-note {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #e11d48;
-  border-radius: 0;
-  background: none;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(190, 18, 60, 0.22);
+  border-left: 2px solid var(--color-danger);
+  border-radius: 10px;
+  background: var(--color-danger-soft);
   color: var(--color-text);
 }
 
-/* 去框：改左侧 2px 橙细条 + 黑色正文。原来这里是「描边 + 圆角 + 浅底」的卡片，与全站其它提示块不统一；橙作为语义保留在细线上。 */
 .wk-warn {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  border-left: 2px solid var(--color-warn);
+  border-radius: 10px;
+  background: var(--color-warn-soft);
   color: var(--color-text);
 }
 
@@ -1678,9 +1420,9 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-warn-list {
   margin: 0;
   padding-left: 18px;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: #92400e;
+  color: var(--color-warn);
 }
 
 .wk-kv {
@@ -1688,7 +1430,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 3px 10px;
   margin: 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
 }
 
@@ -1717,7 +1459,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   margin: 0 0 2px;
   color: var(--color-text);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.75;
   word-break: break-word;
 }
@@ -1726,7 +1468,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-md :deep(h4),
 .wk-md :deep(h5) {
   margin: 18px 0 8px;
-  color: var(--color-accent);
+  color: var(--color-text);
   font-weight: 700;
   line-height: 1.5;
 }
@@ -1736,7 +1478,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-md :deep(h3) {
-  font-size: 17px;
+  font-size: 16px;
 }
 
 .wk-md :deep(h4) {
@@ -1744,7 +1486,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-md :deep(h5) {
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 .wk-md :deep(p) {
@@ -1787,32 +1529,32 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   padding: 2px 0 2px 12px;
   border-left: 2px solid var(--color-line);
   color: var(--color-muted);
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.7;
 }
 
 .wk-md :deep(blockquote p) {
   margin: 0;
   color: var(--color-muted);
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.7;
 }
 
 .wk-md :deep(code) {
-  padding: 0 4px;
+  padding: 0 5px;
   border: 1px solid var(--color-line);
-  border-radius: 4px;
-  background: var(--color-ink);
+  border-radius: 5px;
+  background: var(--color-surface-subtle);
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
 }
 
 .wk-md :deep(table) {
   margin: 4px 0 12px;
   border-collapse: collapse;
   border: 1px solid var(--color-line);
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
 .wk-md :deep(th),
@@ -1825,7 +1567,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-md :deep(thead th) {
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   color: var(--color-text);
   font-weight: 700;
   white-space: nowrap;
@@ -1849,19 +1591,25 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
 .wk-cite-btn {
   margin-right: 5px;
-  padding: 1px 6px;
-  border: 1px solid rgba(37, 99, 235, 0.4);
+  padding: 1px 7px;
+  border: 1px solid rgba(29, 78, 216, 0.28);
   border-radius: 6px;
-  background: rgba(37, 99, 235, 0.08);
+  background: var(--color-accent-soft);
   color: var(--color-accent);
-  font-family: inherit;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.wk-cite-btn:hover {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #ffffff;
 }
 
 .wk-cite-btn:focus-visible {
@@ -1875,7 +1623,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   background: none;
   color: var(--color-accent);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   text-decoration: underline;
   cursor: pointer;
   word-break: break-all;
@@ -1896,16 +1644,18 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-list-item {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 1px solid var(--color-line);
   border-radius: 12px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-xs);
   outline: none;
 }
 
 /* 被 focusEvidence 定位到的证据：焦点环 + 底色，键盘用户也能看出"跳到哪一条" */
 .wk-list-item:focus-visible {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
 .wk-list-head {
@@ -1920,25 +1670,59 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-list-sub {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 400;
   color: var(--color-text);
 }
 
 /* 证据条目：种类标签压小、技术信息折叠区。 */
 .wk-ev-kind {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--color-accent);
 }
+/* 折叠区统一语汇（与全站其它页的 <details> 一致）：浅底 + 中性灰 summary + ▸/▾ 指示。 */
 .wk-ev-tech {
-  margin-top: 8px;
-  font-size: 12.5px;
+  margin-top: 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  font-size: 13.5px;
   color: var(--color-body);
 }
 .wk-ev-tech > summary {
+  padding: 8px 12px;
   cursor: pointer;
-  color: var(--color-accent);
+  color: var(--color-muted);
+  font-weight: 500;
+  list-style: none;
+}
+.wk-ev-tech > summary::-webkit-details-marker {
+  display: none;
+}
+.wk-ev-tech > summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+}
+.wk-ev-tech[open] > summary::before {
+  content: '▾ ';
+}
+.wk-ev-tech > summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.wk-ev-tech[open] > summary {
+  border-bottom: 1px solid var(--color-line);
+  margin-bottom: 10px;
+}
+.wk-ev-tech[open] {
+  padding-bottom: 12px;
+}
+.wk-ev-tech > p,
+.wk-ev-tech > ul,
+.wk-ev-tech .wk-kv {
+  padding-left: 14px;
+  padding-right: 14px;
 }
 .wk-ev-tech .wk-kv {
   margin-top: 6px;
@@ -1955,7 +1739,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   margin: 6px 0 0;
   padding-left: 9px;
   border-left: 2px solid var(--color-line);
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
   white-space: pre-wrap;
@@ -1972,17 +1756,18 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-assertion {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 1px solid var(--color-line);
   border-radius: 12px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-xs);
 }
 
-/* 断言标题与其它页统一：蓝色、15px、600（原来是 14px 灰黑） */
 .wk-assertion-head {
   margin: 0 0 4px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 
 .wk-assertion-value {
@@ -1996,25 +1781,25 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   margin: 0;
   padding: 4px 8px;
   border-left: 3px solid var(--color-line);
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
   word-break: break-word;
 }
 
 .wk-errline.is-error {
-  border-left-color: #e11d48;
-  color: #b91c1c;
+  border-left-color: var(--color-danger);
+  color: var(--color-danger);
   font-weight: 600;
 }
 
 .wk-errline.is-none {
-  border-left-color: #16a34a;
+  border-left-color: var(--color-ok);
 }
 
 .wk-errline.is-missing {
-  border-left-color: #d97706;
-  color: #92400e;
+  border-left-color: var(--color-warn);
+  color: var(--color-warn);
 }
 
 .wk-timeline {
@@ -2030,7 +1815,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   display: flex;
   gap: 8px;
   padding: 3px 0;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.6;
 }
 
@@ -2043,7 +1828,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 
 /* 错误事件的视觉权重**不得低于**普通事件：它加粗、加左侧记号 */
 .wk-event.is-error .wk-event-mark {
-  color: #e11d48;
+  color: var(--color-danger);
   font-weight: 700;
 }
 
@@ -2060,7 +1845,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-event.is-error .wk-event-type {
-  color: #b91c1c;
+  color: var(--color-danger);
   font-weight: 600;
 }
 
@@ -2069,7 +1854,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-event-error {
-  color: #b91c1c;
+  color: var(--color-danger);
   font-weight: 600;
 }
 
@@ -2082,22 +1867,21 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   list-style: none;
 }
 
-/* 可点的证据胶囊：蓝底白字加粗椭圆（原来是灰底描边） */
+/* 可点的证据胶囊：浅底 + 同色深字（与全站徽标同一套语义色）。 */
 .wk-chip {
-  padding: 3px 11px;
+  padding: 1px 11px;
   border: 1px solid transparent;
   border-radius: 999px;
-  background: var(--color-accent);
-  color: #ffffff;
+  background: var(--color-info-soft);
+  color: var(--color-info);
   font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .wk-chip:hover {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-info);
 }
 
 .wk-chip:focus-visible {
@@ -2106,13 +1890,47 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-folds {
-  font-size: 13px;
+  margin-top: 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  font-size: 13.5px;
   color: var(--color-body);
 }
 
-.wk-folds summary {
+.wk-folds > summary {
+  padding: 8px 12px;
   cursor: pointer;
-  color: var(--color-accent);
+  color: var(--color-muted);
+  font-weight: 500;
+  list-style: none;
+}
+.wk-folds > summary::-webkit-details-marker {
+  display: none;
+}
+.wk-folds > summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+}
+.wk-folds[open] > summary::before {
+  content: '▾ ';
+}
+.wk-folds > summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.wk-folds[open] > summary {
+  border-bottom: 1px solid var(--color-line);
+  margin-bottom: 10px;
+}
+.wk-folds[open] {
+  padding-bottom: 12px;
+}
+.wk-folds > p,
+.wk-folds > ul,
+.wk-folds .wk-kv {
+  padding-left: 14px;
+  padding-right: 14px;
 }
 
 .wk-actions {
@@ -2134,4 +1952,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
     max-width: 220px;
   }
 }
+.reader-primary,.reader-aside{min-width:0;display:flex;flex-direction:column;gap:14px}.wk-center{background:white;min-width:0}.wk-head{padding:16px 24px}.wk-head .wk-title{font-size:clamp(18px,1.5vw,22px);line-height:1.4}.wk-hint-inline{display:none}.wk-body{min-width:0}.wk-card{overflow-wrap:anywhere}.wk-select{max-width:100%;min-width:0}.wk-field{min-width:0}
+@container (min-width: 850px){[data-testid="detail-column"]{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,32%);align-items:start;gap:24px}.wk-body{background:var(--color-surface-subtle)}}
+@media(max-width:899px){.wk-head{padding:10px 12px}.wk-head .wk-title{max-height:4em;overflow:auto}.wk-sub{display:none}.wk-body{padding:10px}}
 </style>

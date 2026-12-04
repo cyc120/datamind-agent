@@ -27,6 +27,8 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SideNav from '../components/SideNav.vue'
+import AppIcon from '../components/ui/AppIcon.vue'
+import type { AppIconName } from '../components/ui/appIcons'
 import FieldsPage from './FieldsPage.vue'
 import AuthorityPage from './AuthorityPage.vue'
 import CadPage from './CadPage.vue'
@@ -35,8 +37,9 @@ import DimensionsPage from './DimensionsPage.vue'
 interface GovTab {
   /** 同时是 `?tab=` 的取值：沿用旧路由的名字，深链含义不变 */
   key: string
+  step: string
   label: string
-  icon: string
+  icon: AppIconName
   /** 只作分栏上的副标题；板块自己的完整说明仍由子页面渲染 */
   note: string
   component: Component
@@ -47,10 +50,10 @@ interface GovTab {
  * `component` 必须指向现有页面组件本身 —— 这里不是复制品，就是那一屏。
  */
 const TABS: GovTab[] = [
-  { key: 'fields', label: '字段复核', icon: '▤', note: '抽取保真与逐条核对', component: FieldsPage },
-  { key: 'authority', label: '来源权威规则', icon: '◇', note: '数值冲突的显式裁决', component: AuthorityPage },
-  { key: 'cad', label: '图纸与实体', icon: '⌖', note: '图纸版本与关联复核', component: CadPage },
-  { key: 'dimensions', label: '尺寸核验', icon: '↔', note: '测量绑定与批准比对', component: DimensionsPage },
+  { key: 'fields', step: '01', label: '字段复核', icon: 'doc', note: '抽取保真与逐条核对', component: FieldsPage },
+  { key: 'authority', step: '02', label: '来源权威规则', icon: 'shield', note: '数值冲突的显式裁决', component: AuthorityPage },
+  { key: 'cad', step: '03', label: '图纸与实体', icon: 'locate', note: '图纸版本与关联复核', component: CadPage },
+  { key: 'dimensions', step: '04', label: '尺寸核验', icon: 'sql', note: '测量绑定与批准比对', component: DimensionsPage },
 ]
 
 const TAB_KEYS = TABS.map((tab) => tab.key)
@@ -128,21 +131,27 @@ function backToChat(): void {
 
     <div class="gov-center">
       <!-- 页面上方只给一句总说明：每个板块的标题与完整说明由子页面自己提供（见文件头 (a)） -->
-      <header class="gov-head">
-        <h1 class="gov-title">数据治理</h1>
-        <!-- 原来是一整段长文字（"四个环节… / 每个板块的标题… / 旧入口…" 全挤在一起），
-             用户反馈太乱。改成按条列出：每条一行、前面一个蓝点，与技术细节分开。 -->
-        <ul class="gov-note" data-testid="gov-note">
-          <li>四个环节：<b>抽取保真</b> → <b>来源裁决</b> → <b>图纸关联</b> → <b>尺寸比对</b>，用下面的分栏切换。</li>
-          <li>每个板块的标题、说明与刷新按钮由它自己的页面提供，这里只负责切换。</li>
-          <li class="is-tech">
-            旧入口继续可用：<code>#/fields</code>、<code>#/authority</code>、<code>#/cad</code>、<code>#/dimensions</code>
-          </li>
-        </ul>
+      <header class="gov-topbar">
+        <div class="gov-tb-left">
+          <h1 class="gov-title">数据治理</h1>
+          <p class="gov-sub">
+            四个环节：<b>抽取保真</b> → <b>来源裁决</b> → <b>图纸关联</b> → <b>尺寸比对</b>，用下面的分栏切换。
+          </p>
+        </div>
+        <!-- 外壳怎么实现、旧入口还在不在，属于**规则**而不是当前状态：收成按钮 + 浮层，
+             不占布局高度，四个环节这条主信息常驻。 -->
+        <details class="gov-help">
+          <summary>治理入口说明</summary>
+          <ul class="gov-note" data-testid="gov-note">
+            <li>每个板块的标题、说明与刷新按钮由它自己的页面提供，这里只负责切换。</li>
+            <li class="is-tech">
+              旧入口继续可用：<code>#/fields</code>、<code>#/authority</code>、<code>#/cad</code>、<code>#/dimensions</code>
+            </li>
+          </ul>
+        </details>
       </header>
 
-      <!-- 页面级顶栏导航：四个板块直接铺在页面上方（不是卡片里的小控件，也不在页内再嵌侧栏）。
-           当前板块由 ?tab= 决定，下划线指示选中项。 -->
+      <!-- 页面级四步治理管线导航：编号 + 线描图标 + 环节名 + 角色说明，当前板块由 ?tab= 决定 -->
       <nav ref="tabsEl" class="gov-tabs" role="tablist" aria-label="数据治理板块">
         <button
           v-for="(tab, index) in TABS"
@@ -161,8 +170,12 @@ function backToChat(): void {
           @click="selectTab(tab.key)"
           @keydown="onTabKeydown($event, index)"
         >
-          <span class="gov-tab-ico" aria-hidden="true">{{ tab.icon }}</span>
-          <span class="gov-tab-label">{{ tab.label }}</span>
+          <span class="gov-tab-step tabular-mono" aria-hidden="true">{{ tab.step }}</span>
+          <span class="gov-tab-ico" aria-hidden="true"><AppIcon :name="tab.icon" :size="15" /></span>
+          <span class="gov-tab-body">
+            <span class="gov-tab-label">{{ tab.label }}</span>
+            <span class="gov-tab-note">{{ tab.note }}</span>
+          </span>
         </button>
       </nav>
 
@@ -176,7 +189,7 @@ function backToChat(): void {
         :data-testid="`gov-panel-${activeTab}`"
       >
         <KeepAlive>
-          <component :is="active.component" />
+          <component :is="active.component" embedded />
         </KeepAlive>
       </div>
     </div>
@@ -203,114 +216,229 @@ function backToChat(): void {
   height: 100%;
 }
 
-.gov-head {
+/* 标准顶栏：与其它工作台页同一套（56px、左右 28px、深色 16px 标题 + muted 说明）。 */
+.gov-topbar {
+  position: relative;
   flex-shrink: 0;
-  padding: 14px 28px 10px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: var(--topbar-h);
+  padding: 0 var(--page-pad-x);
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid var(--color-line);
 }
-/* 标题与「模型接入」页一致：蓝色、15px、600 */
+.gov-tb-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
 .gov-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: 0.01em;
 }
-/* 总说明改成按条列出：每行一条、前面一个蓝点，行距拉开。
-   原来是整段连排，用户反馈"太乱"。 */
+.gov-sub {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--color-muted);
+}
+.gov-sub b {
+  font-weight: 600;
+  color: var(--color-text);
+}
+/* 折叠说明：小号描边按钮，展开后向下浮出，不占布局高度。 */
+.gov-help {
+  position: relative;
+  flex-shrink: 0;
+}
+.gov-help > summary {
+  padding: 6px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+.gov-help > summary::-webkit-details-marker {
+  display: none;
+}
+.gov-help > summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+}
+.gov-help[open] > summary::before {
+  content: '▾ ';
+}
+.gov-help > summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.gov-help[open] .gov-note {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: min(560px, calc(100vw - 48px));
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-panel);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+}
+/* 说明按条列出：每行一条、前面一个中性灰点（原来是蓝点，和操作色抢注意力）。 */
 .gov-note {
-  margin: 6px 0 0;
-  padding: 0;
-  max-width: 1000px;
+  margin: 0;
+  padding: 10px 14px 12px 26px;
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .gov-note > li {
   position: relative;
-  padding-left: 15px;
+  padding-left: 0;
 }
 .gov-note > li::before {
   content: '';
   position: absolute;
-  left: 2px;
+  left: -12px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .gov-note b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 /* 技术细节（旧路由）压小一档，别和主说明抢注意力 */
 .gov-note .is-tech {
-  font-size: 13px;
+  font-size: 13.5px;
 }
 .gov-note code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--color-ink);
+  background: var(--color-surface-sunken);
 }
 
-/* 顶栏导航：整条铺满内容区，底部一条分隔线，选中项用 2px 主色下划线压在这条线上。
-   这是「页面级」的导航，不是卡片里的控件 —— 它直接坐在页面顶栏下面，横跨整个内容宽度。 */
+/* 页面级四步管线导航：外层浅雾分段轨道 + 未激活轻描边，激活项纯白抬升 + 钴蓝细框 */
 .gov-tabs {
   flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  /* 16 + 分栏自身的 12px 左内边距 = 28px，与上面标题、下面子页面顶栏对齐 */
-  padding: 0 16px;
-  border-bottom: 1px solid var(--color-line);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px var(--page-pad-x) 0;
+  padding: 5px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-surface-subtle);
 }
 .gov-tab {
-  /* 负外边距让 2px 下划线与容器的 1px 分隔线重叠，而不是叠成两条线 */
-  margin-bottom: -1px;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 9px 12px 10px;
-  border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 7px 7px 0 0;
+  gap: 9px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   background: transparent;
   color: var(--color-body);
   font-family: inherit;
-  font-size: 14.5px;
+  font-size: 13.5px;
+  text-align: left;
   cursor: pointer;
-  transition: color 0.15s, background 0.15s, border-color 0.15s;
+  transition: color 0.15s, background 0.15s, border-color 0.15s, box-shadow 0.15s;
 }
 .gov-tab:hover {
-  background: rgba(15, 23, 42, 0.04);
+  background: rgba(255, 255, 255, 0.85);
+  border-color: var(--color-line);
   color: var(--color-text);
 }
 .gov-tab.is-active {
-  border-bottom-color: var(--color-accent);
-  color: var(--color-accent);
-  font-weight: 500;
+  background: var(--color-panel);
+  border-color: rgba(29, 78, 216, 0.36);
+  color: var(--color-text);
+  box-shadow: var(--shadow-xs);
 }
-/* 键盘可达：按钮自己给焦点环（默认 outline 在浅底上偏弱） */
 .gov-tab:focus-visible {
-  outline: 2px solid rgba(37, 99, 235, 0.45);
-  outline-offset: -4px;
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.gov-tab-step {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-muted);
+  background: var(--color-surface-sunken);
+}
+.gov-tab.is-active .gov-tab-step {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .gov-tab-ico {
-  width: 16px;
-  text-align: center;
-  font-size: 14.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   color: var(--color-muted);
 }
 .gov-tab.is-active .gov-tab-ico {
   color: var(--color-accent);
 }
+.gov-tab-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
 .gov-tab-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: inherit;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gov-tab.is-active .gov-tab-label {
+  color: var(--color-accent);
+}
+.gov-tab-note {
+  font-size: 13.5px;
+  color: var(--color-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 1120px) {
+  .gov-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .gov-tabs {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 14px;
+  }
+  .gov-tab-note {
+    display: none;
+  }
 }
 
 /* ── 面板：让位给子页面自带的外壳 ─────────────────────────────────────
@@ -330,18 +458,37 @@ function backToChat(): void {
   min-width: 0;
   min-height: 0;
 }
-/* 子页面的 SideNav 是同一份会话状态的第二次渲染：留着就会出现两条侧栏。 */
-.gov-panel :deep(.sidenav) {
+/* 嵌入态去掉与外壳重复的板块标题，只留「诚实说明 + 刷新」一条细工具条。
+   特异性（.gov-panel + .mainpage + .topbar）高于子页 scoped 样式，不依赖样式顺序。 */
+.gov-panel :deep(.mainpage .topbar) {
+  min-height: 44px;
+  padding: 6px var(--page-pad-x);
+  border-bottom: 0;
+}
+.gov-panel :deep(.mainpage .tb-title) {
   display: none;
+}
+/* 嵌入态刷新按钮收小，让细工具条真的停在 44px（按钮自身高度会撑破 min-height）。 */
+.gov-panel :deep(.mainpage .tb-action) {
+  padding: 4px 12px;
 }
 
 /* 窄窗口：左右留白收窄，四个板块仍要排在一行里点得到（分栏会换行但不裁切） */
 @media (max-width: 900px) {
-  .gov-head {
-    padding: 12px 18px 8px;
+  .gov-topbar {
+    padding: 8px 18px;
+  }
+  /* 窄屏抽屉开关占位：这里重设 padding 会盖掉全局的 52px，所以在本文件里补回。 */
+  @media (max-width: 768px) {
+    .gov-topbar {
+      padding-left: 52px;
+    }
   }
   .gov-tabs {
     padding: 0 6px;
+  }
+  .gov-sub {
+    display: none;
   }
 }
 </style>

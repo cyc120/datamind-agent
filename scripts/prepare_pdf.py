@@ -26,6 +26,11 @@ def main(argv=None):
                              '(0.5–3600) instead of in-process.')
     parser.add_argument('--grace', type=float, metavar='SECONDS',
                         help='Seconds between SIGTERM and SIGKILL when the deadline expires.')
+    parser.add_argument('--pixel-ocr', action='store_true',
+                        help='Read pages whose own text layer is below the threshold with local pixel '
+                             'OCR instead of refusing the document (PDF_OCR_REQUIRED). This runs a '
+                             'model, so the bundle records the OCR build, the model digests and which '
+                             'pages were read that way.')
     args = parser.parse_args(argv)
     if args.source and any(value is None for value in
                            (args.document_id, args.document_version, args.expected_sha256)):
@@ -44,6 +49,10 @@ def main(argv=None):
         request = {'document_id': args.document_id, 'document_version': args.document_version,
                    'source_sha256': args.expected_sha256, 'job_id': args.job_id,
                    'attempt_token': args.attempt_token}
+        if args.pixel_ocr:
+            # Left out when false on purpose: a request that does not ask for OCR must hash
+            # exactly as it did before the option existed (see pdf_prepare._request_digest).
+            request['pixel_ocr'] = True
         outcome = run_bounded('ingestion.pdf_prepare', 'prepare_json',
                               [str(args.source), str(args.storage_root), request],
                               deadline_s=deadline, grace_s=args.grace, fallback_error_code='PDF_PREPARE_FAILED')
@@ -66,6 +75,7 @@ def main(argv=None):
                 'source_sha256': args.expected_sha256,
                 'job_id': args.job_id,
                 'attempt_token': args.attempt_token,
+                **({'pixel_ocr': True} if args.pixel_ocr else {}),
             })
     except PdfPrepareError as error:
         print(json.dumps({'status': 'failed', 'error_code': error.code}), file=sys.stderr)

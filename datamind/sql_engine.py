@@ -7,7 +7,6 @@ import os
 import re
 import time
 import urllib.error
-import urllib.request
 import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -18,7 +17,7 @@ from psycopg2 import sql as pg_sql
 
 from .catalog import Catalog
 from .frame import clarification_resolved_by_frame, frame_to_query
-from .providers import OPENAI, chat as provider_chat
+from .providers import OPENAI, chat as provider_chat, diagnostics_of, model_error, with_reply_diagnostics
 from .settings_store import active_profile, resolve_profile_values
 from .sql_guard import PolicyError, cte_reference_table_ids, guard_sql
 from sqlglot import exp, parse_one
@@ -293,16 +292,16 @@ def _call_model(question: str, catalog: Catalog, feedback: str | None = None,
             ("\nPREVIOUS_ERROR:\n" + feedback if feedback else ""))
     reply = provider_chat(profile, prompt, user)
     if not reply.get("ok"):
-        raise RuntimeError(reply.get("error_code") or "MODEL_UNAVAILABLE")
+        raise model_error(reply)
     content = reply["text"].strip()
     if content.startswith("```"):
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
     try:
         result = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise RuntimeError("MODEL_RESPONSE_INVALID") from exc
+        raise with_reply_diagnostics(RuntimeError("MODEL_RESPONSE_INVALID"), reply) from exc
     if not isinstance(result, dict):
-        raise RuntimeError("MODEL_RESPONSE_INVALID")
+        raise with_reply_diagnostics(RuntimeError("MODEL_RESPONSE_INVALID"), reply)
     return result
 
 
@@ -907,7 +906,8 @@ def ask(question: str, source_id: str | None = None, *, generator=None, run_id: 
             feedback = f"PostgreSQL SQLSTATE={code}. Repair using only the catalog and keep the same question."
         except (RuntimeError, json.JSONDecodeError, urllib.error.URLError) as exc:
             error_code = str(exc) if str(exc).startswith("MODEL_") else "MODEL_UNAVAILABLE"
-            answer["attempts"].append({"attempt": attempt + 1, "error_code": error_code})
+            answer["attempts"].append({"attempt": attempt + 1, "error_code": error_code,
+                                       **diagnostics_of(exc)})
             return {**answer, "error_code": error_code}
     return {**answer, "error_code": "REPAIR_BUDGET_EXHAUSTED"}
 

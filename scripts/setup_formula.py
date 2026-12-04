@@ -8,6 +8,10 @@ import subprocess
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0, str(ROOT))
+from datamind.cache_paths import model_dir
+
 MODEL_SHA256 = "71b6d389cf7b857e45252a4b98cfced1a3ffca7bf24d9497d02d052a41d9493b"
 MODEL_URL = "https://www.modelscope.cn/models/RapidAI/RapidDoc/resolve/v1.0.0/formula/PP-FormulaNet_plus-M/pp_formulanet_plus_m.onnx"
 
@@ -29,7 +33,7 @@ def main():
     subprocess.run([python, "-m", "pip", "install", "-r", str(ROOT / "requirements-formula.txt")], check=True)
     # RapidDoc's other document/Office/LLM dependencies are intentionally outside this worker.
     subprocess.run([python, "-m", "pip", "install", "--no-deps", "rapid-doc==0.9.10"], check=True)
-    model = ROOT / ".cache/formula_models/pp_formulanet_plus_m.onnx"
+    model = model_dir("formula_models") / "pp_formulanet_plus_m.onnx"
     model.parent.mkdir(parents=True, exist_ok=True)
     if not model.exists() or hashlib.sha256(model.read_bytes()).hexdigest() != MODEL_SHA256:
         partial = model.with_suffix(".part")

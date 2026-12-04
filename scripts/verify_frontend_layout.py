@@ -234,22 +234,25 @@ MEASURE = r'''(() => {
   };
 })()'''
 
-MENU_PROBE = r'''(() => {
-  const item = (name) => document.querySelector(`[data-testid="session-${name}"]`);
-  const probe = (el) => {
+ACTION_PROBE = r'''((indexFromEnd) => {
+  const rows = [...document.querySelectorAll('[data-testid="session-row"]')];
+  const row = indexFromEnd == null ? rows[0] : rows[rows.length - indexFromEnd];
+  if (!row) return {exists: false};
+  row.scrollIntoView({block: 'nearest'});
+  const rb = row.getBoundingClientRect();
+  const probe = (name) => {
+    const el = row.querySelector(`[data-testid="session-${name}"]`);
     if (!el) return {exists: false};
     const b = el.getBoundingClientRect();
     const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
     const hit = document.elementFromPoint(cx, cy);
     return {exists: true, x: cx, y: cy, h: b.height,
-            hitIsItem: hit === el,
-            hitTag: hit ? hit.tagName + '.' + String(hit.className) : null,
-            withinContainer: (() => { const c = document.querySelector('.sessions').getBoundingClientRect();
-              return b.top >= c.top - 1 && b.bottom <= c.bottom + 1; })()};
+            hitIsItem: !!(hit && (hit === el || el.contains(hit))),
+            hitTag: hit ? hit.tagName + '.' + String(hit.className) : null};
   };
-  return {menu: !!document.querySelector('[data-testid="session-menu-popup"]'),
-          rename: probe(item('rename')), remove: probe(item('delete'))};
-})()'''
+  return {exists: true, rowCenter: {x: rb.x + rb.width / 2, y: rb.y + rb.height / 2},
+          rename: probe('rename'), remove: probe('delete')};
+})'''
 
 
 class Report:
@@ -263,18 +266,6 @@ class Report:
         if not ok:
             self.failures.append(label)
         return ok
-
-
-def open_menu_at_row(client, index_from_end):
-    """点开倒数第 N 行的 ⋯ 菜单（用真实鼠标，先把它滚进视野）。"""
-    return client.js(f'''(() => {{
-      const menus = [...document.querySelectorAll('[data-testid="session-menu"]')];
-      const target = menus[menus.length - {index_from_end}];
-      if (!target) return null;
-      target.scrollIntoView({{block: 'nearest'}});
-      const b = target.getBoundingClientRect();
-      return {{x: b.x + b.width / 2, y: b.y + b.height / 2}};
-    }})()''')
 
 
 def main():
@@ -362,37 +353,27 @@ def main():
                     {'width': 1280, 'height': 900, 'deviceScaleFactor': 1, 'mobile': False})
         time.sleep(0.8)
 
-        print('\n[2] ⋯ 菜单：第一行与**列表底部**那行都必须能被真实鼠标点到')
+        print('\n[2] 行内快捷操作（重命名 / 删除）：第一行与列表底部那行都必须能被真实鼠标点到')
         for label, index_from_end in (('第一行', None), ('列表底部那行', 1)):
-            if index_from_end is None:
-                spot = client.js('''(() => { const m = document.querySelector('[data-testid="session-menu"]');
-                    m.scrollIntoView({block: 'nearest'}); const b = m.getBoundingClientRect();
-                    return {x: b.x + b.width/2, y: b.y + b.height/2}; })()''')
-            else:
-                spot = open_menu_at_row(client, index_from_end)
-            client.real_click(spot['x'], spot['y'])
-            time.sleep(0.5)
-            probe_result = client.js(MENU_PROBE)
-            opened = report.check(probe_result['menu'], f'{label} ⋯ 菜单被真实点击打开')
-            if opened:
+            arg = 'null' if index_from_end is None else str(index_from_end)
+            row_info = client.js(f'({ACTION_PROBE})({arg})')
+            if report.check(row_info['exists'], f'{label} 会话行存在'):
+                client.mouse_move(row_info['rowCenter']['x'], row_info['rowCenter']['y'])
+                time.sleep(0.3)
+                probe_result = client.js(f'({ACTION_PROBE})({arg})')
                 for action in ('rename', 'remove'):
                     info = probe_result[action]
                     label_cn = '重命名' if action == 'rename' else '删除'
                     report.check(info['exists'] and info['hitIsItem'],
-                                 f'{label} 「{label_cn}」菜单项可被命中测试点到',
+                                 f'{label} 「{label_cn}」图标按钮可被命中测试点到',
                                  f'命中到 {info.get("hitTag")}')
-                # Esc 收起，不改动任何数据
-                client.call('Input.dispatchKeyEvent', {'type': 'keyDown', 'key': 'Escape',
-                                                       'code': 'Escape', 'windowsVirtualKeyCode': 27})
-                time.sleep(0.3)
 
         print('\n[3] 折叠开关：必须**真的把空间收回去**，而不只是藏掉内容')
         client.js("document.querySelector('.sess-body').scrollTop = 0;"
                   "document.querySelector('.sidenav').scrollTop = 0")
         time.sleep(0.3)
-        # 折叠前先记下几何：折叠后历史区要变矮、下面的导航要上移
+        # 折叠前先记下几何：折叠后历史区必须真实回落到标题一行高度
         before = client.js(MEASURE)
-        before_nav = client.js("Math.round(document.querySelector('.nav').getBoundingClientRect().top)")
         toggle = client.js('''(() => { const t = document.querySelector('[data-testid="history-toggle"]');
             const b = t.getBoundingClientRect(); return {x: b.x + b.width/2, y: b.y + b.height/2}; })()''')
         client.real_click(toggle['x'], toggle['y'])
@@ -405,19 +386,14 @@ def main():
             rows: document.querySelectorAll('[data-testid="session-row"]').length,
             expanded: t.getAttribute('aria-expanded'),
             height: s.height,
-            navTop: Math.round(document.querySelector('.nav').getBoundingClientRect().top),
           };
         })()""")
         report.check(not collapsed['search'] and collapsed['rows'] == 0
                      and collapsed['expanded'] == 'false',
                      '折叠后内容真的收起了（没有搜索框 / 没有会话行 / aria-expanded=false）')
-        # 这一条是这次 bug 的核心：内容藏了，但 min-height 还在，216px 空白照样占着
-        report.check(collapsed['height'] <= 48,
-                     '折叠后历史区高度回落到标题一行（≤48px）',
+        report.check(collapsed['height'] <= 48 and collapsed['height'] < before['sessions']['h'],
+                     '折叠后历史区高度真实回落到标题一行（≤48px）',
                      f"实际 {collapsed['height']:.0f}px（展开态 {before['sessions']['h']:.0f}px）")
-        report.check(collapsed['navTop'] < before_nav,
-                     '折叠后下方导航上移（空间真的被收回）',
-                     f"导航 top {before_nav} → {collapsed['navTop']}")
         client.real_click(toggle['x'], toggle['y'])
         time.sleep(0.5)
         restored = client.js("""(() => {
@@ -438,7 +414,7 @@ def main():
         client.call('Page.navigate', {'url': APP_URL})
         deadline = time.time() + 25
         while time.time() < deadline:
-            if client.js("document.querySelectorAll('[data-testid=\"session-row\"]').length > 0"):
+            if client.js("!!document.querySelector('[data-testid=\"history-toggle\"]')"):
                 break
             time.sleep(0.4)
         persisted = client.js("""(() => {

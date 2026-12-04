@@ -18,6 +18,7 @@ import pymupdf
 
 from datamind.api import app
 from datamind.knowledge import ROOT
+from datamind.page_images import page_image_root
 import auth_fixtures
 
 
@@ -116,7 +117,7 @@ class MultiFileSourceAPITest(unittest.TestCase):
             page.insert_text((72, 72), "Multifile source fixture " + self.document_id)
             pdf.save(self.source)
         self.sha = hashlib.sha256(self.source.read_bytes()).hexdigest()
-        self.image_dir = ROOT / "data/object_store/page_images" / self.document_id
+        self.image_dir = page_image_root() / self.document_id
         self.image_dir.mkdir(parents=True)
         self.image = self.image_dir / "page_001.png"
         with pymupdf.open(self.source) as pdf:

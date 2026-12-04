@@ -46,7 +46,13 @@
 
 ## 媒体类型探测与 Adapter 路由（API 0.27.0）
 
-- `detect_media_type(path)` 按**文件签名**判断类型（PDF、PNG、JPEG、ZIP），未知内容返回 `application/octet-stream`，不可读则 `PARSE_MEDIA_UNREADABLE`。**扩展名只作声明，从不作为答案**；`application/zip` 无法区分 DOCX/XLSX/PPTX，这是刻意的保守结论。
+- `detect_media_type(path)` 按**文件签名**判断类型，读**前 1024 字节**，未知内容返回 `application/octet-stream`，不可读则 `PARSE_MEDIA_UNREADABLE`。**扩展名只作声明，从不作为答案**。识别到的类型：
+  - PDF：`%PDF-` 出现在前 1024 字节内即认定（PDF 32000-1 §7.5.2 只要求 header 在这个窗口内；带 UTF-8 BOM、空行或传输填充的合法 PDF 以前会被误判成未知二进制）；
+  - 图纸：`AutoCAD Binary DXF` → `image/vnd.dxf`；ASCII DXF 要求**首个非空行恰好是组码 `0`** 且窗口内出现 `SECTION`（容 UTF-8 BOM 与 CRLF；`0abc … SECTION …` 这类日志行不再被当成图纸）；DWG 版本标签（`AC1.2`–`AC2.21`、`AC10xx`）→ `image/vnd.dwg`；
+  - ZIP 容器：`PK\x03\x04` 后按压缩包索引区分两类——OOXML 看主部件路径（`word/document.xml` / `ppt/presentation.xml` / `xl/workbook.xml`）得到 DOCX/PPTX/XLSX；ODF/EPUB 看 `mimetype` 成员（该成员读取有 255 字节上限，恶意包不能把它变成无界读取）。**都不匹配时保持 `application/zip`**，这是刻意的保守结论；
+  - 常见扫描件与文档容器：PNG、JPEG、GIF（`GIF87a`/`GIF89a`）、TIFF（`II*\0`/`MM\0*`）、BMP（需保留字段为 0，避免两字节标签误判）、WEBP（RIFF 且 form type 为 `WEBP`）、OLE2 复合文件（`application/x-ole-storage`，旧版 DOC/XLS/PPT 共用该容器）、RTF（`application/rtf`）。
+  - 其中 PNG/JPEG/GIF/TIFF/BMP/WEBP **已有解析路径**（`image-native` 适配器 + `image-native` 插件声明，见文末「图片适配器」）：识别不再只是「说出字节是什么」，而是真的产出契约块。OLE2 与 RTF 仍**只被识别**、没有适配器。
+- `classify_recognition(declared, detected)` 把「声明类型」与「实际识别」分开回答，返回 `matched` / `mismatch` / `no_signature` / `unreadable` / `unknown`。`application/octet-stream` 表示**没有可识别的签名**（JSON、纯文本），这是 `no_signature`（预期结果）而**不是** `mismatch`——把正确标注的文件说成不一致是错的。上传详情同时展示两者（`media_type` / `media_type_detected` / `recognition_state`）。
 - `register_adapter(name, media_types=…, capabilities=…, handler=…)`：`handler(**kwargs)` 负责真正的映射并返回 `ParseResult` 载荷；不给 handler 时仍可声明能力，但**分发会被拒绝**。
 - `dispatch(media_type, **kwargs)`：按探测到的类型找到适配器，调用其 handler，并对返回值执行 `validate_parse_result`。未登记类型 → `PARSE_ADAPTER_UNKNOWN`；无 handler → `PARSE_ADAPTER_UNSUPPORTED`；handler 签名不符 → `PARSE_RESULT_INVALID`；handler 抛其它异常 → `PARSE_ADAPTER_UNSUPPORTED`；handler 主动抛 `HTTPException` 则原样透传其错误码。
 
@@ -58,8 +64,10 @@
 `ingestion/upload_pipeline.py` 只在注册表放行后调用插件的 `parse(path, document_id,
 source_version, options)`。`register_adapter` / `dispatch` 仍是**进程内契约门面**：适配器
 能力登记、`parse_pdf` 内部的 `dispatch` 与直接调用方继续按本节工作，但它们不再是上传
-路径的准入表。签名嗅探 `detect_media_type` 的行为**没有改变**，扩展名依然只是声明提示
-（G3）——上传准入问的是"有没有启用插件声明这个后缀"，字节是什么仍由签名回答。插件
+路径的准入表。签名嗅探 `detect_media_type` 仍然只回答「字节是什么」，扩展名依然只是
+声明提示（G3）——上传准入问的是"有没有启用插件声明这个后缀"，字节是什么仍由签名回答；
+上传管道另外把 `classify_recognition` 的结论（声明 vs 实际）存进详情，两者不合并成
+一个值。插件
 系统的完整说明见 [PLUGIN_SYSTEM.md](PLUGIN_SYSTEM.md)。
 
 ## Adapter 能力登记
@@ -81,6 +89,47 @@ source_version, options)`。`register_adapter` / `dispatch` 仍是**进程内契
 ## 版本追加记录
 
 以下小节按**新→旧**追加，记录各 API 版本对契约的增补；正文（上文）描述的是当前契约。
+
+## 图片适配器：独立图片文件进入解析链（本轮增补，随下一版本发布）
+
+在这一轮之前，图片是**唯一一类「签名认得出、但没有路可走」**的常见上传：`detect_media_type`
+对 PNG/JPEG/TIFF/BMP/WebP/GIF 都能给出正确类型，但没有任何插件声明这些后缀、没有适配器可
+`dispatch`，于是不套在 PDF 里的扫描件一律以 415 被拒。本轮补上这条路，做法是**复用已有的像素
+OCR 链**（`ingestion/ocr.py`）而不是另写一份识别实现。
+
+| 项 | 值 |
+|---|---|
+| 适配器 / 插件 | `image-native`（`ingestion/image_adapter.py`、`ingestion/plugins/image_plugin.py`） |
+| 媒体类型 | `image/png`、`image/jpeg`、`image/tiff`、`image/bmp`、`image/webp`、`image/gif` |
+| 后缀 | `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.webp` `.gif` |
+| 能力 | `pixel_ocr`、`tables`（与扫描版 PDF 同一套启发式，未还原时声明 `TABLE_STRUCTURE_NOT_RECOVERED`） |
+| 块 | 识别行按阅读顺序成块，`paragraph`（低置信度行被丢弃，不作为块发布），中文序号标题启发式同 PDF 路径 |
+| 定位 | `image_region`：`image_id` + `image_width/image_height`（**解码后的真实像素**）+ `bbox` + `unit='px'` + `coordinate_system='top-left'` + `rotation_degrees=0` |
+| 刻意不做 | 不读 EXIF/DPI 元数据去换算坐标、不做版面还原、不 OCR 多帧（GIF/TIFF 只读第 1 帧，`image_frames_read` 记 1） |
+
+三条边界是**显式**而不是默认值：
+
+- **坐标系用图片自己的像素**：OCR 在原始像素上跑（`dpi=72` 表示「1 像素 = 1 个坐标单位」），
+  因此引用框与看图软件里看到的是同一个矩形，中间没有 DPI 换算；源文件头部声称的 dpi 不会
+  移动任何 bbox。
+- **没有文字 = `failed`，不是空白 `parsed`**：块为空时 `parse_status='failed'`，并在
+  `unsupported_features`/`failed_scope` 记 `IMAGE_NO_TEXT_RECOGNIZED`。契约层本身也拒绝
+  「非 failed/unsupported 却零块」的结果。
+- **解码与规模限额各自失败关闭**：字节/像素上限超出 → `IMAGE_BYTES_EXCEEDED` /
+  `IMAGE_PIXELS_EXCEEDED`（`ingestion/ocr.py::MAX_IMAGE_BYTES`、`MAX_IMAGE_PIXELS`；
+  后者与上传上限无关，因为 16 MiB 的 PNG 可以解出上亿像素）；只有签名相似但内容损坏 →
+  `IMAGE_DECODE_FAILED`。超 `MAX_BLOCKS`（2000）→ `block_limit_reached` + `partial`。
+
+接入位置与其它格式完全相同：插件注册表按**后缀**准入（`datamind/file_uploads.py::UPLOAD_LIMITS`
+与 `DIRECTORIES` 同步扩充，前端 `uploadHonesty.ts` 的 `ALLOWED_SUFFIXES`/`SIZE_LIMITS` 随之对齐），
+解析结果经 `dispatch` 校验后写入 `document_contract_blocks`，再由索引波次切块进 `chunks` +
+Qdrant。`image_region` 目前只在契约与存储侧存在，**前端尚未渲染**（与 `office_object` 早期的
+状态相同），后端字段是完整的。
+
+守护判据：`tests/test_image_adapter.py`（28 项）。其中三项是这一轮专门钉的：声明必须同时等于
+适配器常量与签名表（避免三处说法不一致）、六种格式都必须能被解码到自己的像素尺寸、以及
+`image/tiff` 这类被其它测试当作「未注册类型」的媒体类型在本文件里注册后必须**被清理**
+（否则会污染同进程的其它用例）。
 
 ## 无句柄老图纸的"位置身份"（API 0.39.0）
 
@@ -109,17 +158,17 @@ source_version, options)`。`register_adapter` / `dispatch` 仍是**进程内契
 - `citation_from_hit(..., relations=…)` 只附上存储中确实存在的关系；`ask_documents(..., relation_lookup=…)` 一次性查询全部命中块，失败**不阻断回答**并写入独立的 `relation_lookup_error`（与 locator 的错误互不影响）；未注入时行为与之前完全一致。
 - 索引：迁移 016 为 `target_block_id` 补索引，按对端查询不再是顺序扫描（实测执行计划为 `Index Scan using document_block_relations_target_idx`）。
 
-**关系已随引用在前端渲染**（`web/app.js` 的引用卡片，API 0.37.0：`citationRelations` / `citationRelationsNote`，后端词汇原样显示、无关系则完全不渲染）。**但它仍只是可追溯元数据**：**不参与**检索排序、打分、重排或冲突消解。
+**前端渲染记录**：关系与定位最初在旧版 `web/app.js` 引用卡片中上线（API 0.37.0，现已退役）；现行 Vue 前端在 `ChatPanel.vue` 与 `FieldsPage.vue` / `LocatorOverlay.vue` 中消费同一批后端定位与关系字段，**它们仍只是可追溯元数据，不参与检索排序、打分、重排或冲突消解**。
 
-## 前端消费定位（API 0.33.0）
+## 前端消费定位（历史记录 · API 0.33.0）
 
-`web/app.js` 的引用卡片在存在定位时显示「已验证定位」徽标（`pdf_region · 第 N 页`、`cad_entity · Model · 句柄 X`、`sheet_range · 工作表 A1:B1` 等），并对可映射的 `pdf_region` 提供**区域高亮**：复用既有 `field-page` + SVG 叠加，按 `page_width`/`page_height` 做 viewBox、按 `bbox` 画框。
+> 注：本节记录的 `web/app.js` / `web/index.html` 与旧版 `node --check` 语法检查均属已退役旧版前端实现；现行 Vue 实现见 `frontend/src/components/fields/locator.ts` 与 `LocatorOverlay.vue`，定位契约规则保持不变：
+
+引用卡片在存在定位时显示「已验证定位」徽标（`pdf_region · 第 N 页`、`cad_entity · Model · 句柄 X`、`sheet_range · 工作表 A1:B1` 等），并对可映射的 `pdf_region` 提供**区域高亮**：按 `page_width`/`page_height` 做 viewBox、按 `bbox` 画框。
 
 **只画能画对的**：仅当 `rotation_degrees == 0` 且带 `bbox` 与页尺寸时才绘制——旋转页无法映射到本客户端取到的页面图，**绝不按猜测角度绘制**；`cad_entity`/`sheet_range` 等非页面定位只显示标签。页面图仍走受版本/摘要约束的 `/pages/{n}` 入口。
 
-`web/index.html` 的缓存版本由 `0.14.0` 更新为 `0.33.0`，否则回访浏览器可能继续使用旧脚本、看不到新功能。
-
-`tests/test_frontend_locators.py` 守护这条接缝：前端读取的字段必须与后端实际产出的定位字段一致，并在有 Node 时用 `node --check` 校验语法。
+`tests/test_frontend_locators.py` 与 `tests/test_frontend_views.py` 守护前后端定位字段契约一致性。
 
 ## 检索侧消费定位（API 0.32.0）
 
@@ -161,7 +210,7 @@ Office/DXF 的块按 `part`/`paragraph`/`slide`/`sheet`/`handle` 定位，**没�
 - **已接入解析出口**：`parse_pdf` 在返回前把真实块映射进契约并校验，结果记录为 `detail['parse_contract']`（`parsed`/`failed`/`skipped` + 稳定错误码）。契约违反**不会中断摄取**，而是带错误码写入质量明细保持可见。
 - **定位写入独立表**：契约 locator 落在 `document_block_locators(block_id, document_id, contract_version, locator)`，与 `document_blocks` 分列存放。原因是基表 `document_blocks` 属主为 `postgres`，而迁移以应用角色运行——项目既有迁移从不 ALTER 基表，因此遵循既有模式另建应用所有的表，而不是变更表属主。
 - **只有校验过的块才有定位行**：契约出现之前解析的块不写任何行，**不编造 locator**；块与定位行在同一文档重建时一起删除后重插。
-- **已注册 PDF、三种 Office 与原生 DXF**：DOCX/PPTX/XLSX 通过**包内索引**（`word/document.xml`、`ppt/presentation.xml`、`xl/workbook.xml`）区分；不含已知部件的 ZIP 仍报 `application/zip` 并被拒绝，不猜类型。DWG 是专有格式，**不注册假适配器**。
+- **已注册 PDF、三种 Office、独立图片与原生 DXF**：DOCX/PPTX/XLSX 通过**包内索引**（`word/document.xml`、`ppt/presentation.xml`、`xl/workbook.xml`）区分；PNG/JPEG/TIFF/BMP/WebP/GIF 由 `image-native` 适配器解析（`image_region` 定位在图片自身像素空间）；不含已知部件的 ZIP 仍报 `application/zip` 并被拒绝，不猜类型。DWG 是专有格式，**不注册假适配器**。
 - **DWG/DGN 未实现**：需要外部转换器；`image/vnd.dwg` 只被识别与拒绝，不做转换猜测。图纸 PDF/扫描区域路径仍走通用 PDF/OCR 链路，未做 CAD 专项关联。
 - **引用与界面均已消费定位**；但 `BlockRelation` 尚未进入检索排序或冲突消解逻辑。
 - **两个存储未合并**：PDF 路径用 `document_blocks` + `document_block_locators`，Office/DXF 用 `document_contract_blocks`，尚未统一为单一契约表。
@@ -180,6 +229,29 @@ Office/DXF 的块按 `part`/`paragraph`/`slide`/`sheet`/`handle` 定位，**没�
 行号保留**真实电子表格行号**（跳过空行但不重编号），因此引用指向操作员看到的同一行。
 
 **有界而非静默截断**：超过 `MAX_BLOCKS`（默认 2000）或单表 `max_rows_per_sheet`（默认 500）时，`parse_status` 置 `partial` 并在 `unsupported_features` 写入 `block_limit_reached` / `sheet_row_limit_reached`。
+
+**标题识别按 OOXML 语义，不按英文样式名（本轮增补）**：`w:outlineLvl` 是 Word 在**任何语言**下都写出的导航层级，因此标题判定依次取「段落自身 outlineLvl → 段落所用样式的 outlineLvl → 样式名」，而样式名这一步现在同时认英文与本地化写法（`heading` / `标题` / `標題` / `見出し` / `제목` / `titre` / `überschrift`）。此前只判断 `style.name.startswith('heading')`，中文 Word 的「标题 1」会整篇退化成普通段落。`heading_level` 为 1–9（OOXML 存 0–8，越界值**忽略**而不是夹到某个层级）。
+
+**未读到的部件必须记账，不再静默丢弃（本轮增补）**：适配器只读正文/文本框/行，此前对这些「存在但没读」的内容一声不吭，于是带图或带页眉的文档也报 `parsed`。现在按**计数码**（`CODE:COUNT`，与 CAD 读取器同一形状）写入 `unsupported_features`，并使该次解析为 `partial`：
+
+| 格式 | 计数码 | 含义 |
+|---|---|---|
+| DOCX | `docx_headers_footers_not_read:n` | 页眉/页脚部件未读 |
+| DOCX | `docx_notes_not_read:n` | 脚注/尾注部件未读 |
+| DOCX | `docx_comments_not_read:n` | 批注部件未读 |
+| DOCX | `docx_images_not_read:n` | `word/media/` 图片未解码（本链无 OCR） |
+| DOCX | `docx_embedded_objects_not_read:n` | 嵌入对象/图表部件未读 |
+| DOCX | `docx_revisions_not_resolved:n` | `w:ins`/`w:del` 修订未消解（原文按当前文本给出） |
+| DOCX | `docx_nested_tables_not_read:n` | 单元格内嵌表未单独成块 |
+| DOCX | `docx_merged_cells_flattened:n` | 合并跨占的网格位已置 `None`（值只在合并起点出现一次），n 为被覆盖的位数 |
+| PPTX | `pptx_notes_not_read` / `pptx_tables_not_read` / `pptx_charts_not_read` / `pptx_diagrams_not_read` / `pptx_images_not_read` / `pptx_group_shapes_not_read` | 备注、表格、图表、SmartArt/未分类图形框、图片、组合形状内部文本未读 |
+| XLSX | `xlsx_merged_cells_not_read:n` | 合并区域语义未解释（计数直接来自工作表 XML，因为只读模式的 `openpyxl` 不暴露 `merged_cells`） |
+| XLSX | `xlsx_hidden_sheets_not_distinguished:n` | 隐藏工作表被照常读取，但未与可见表区分 |
+| XLSX | `xlsx_formula_text_not_published:n` | 有缓存值：发布的是值，公式文本被丢弃（此前只有「无缓存值」被声明） |
+
+「干净文档必须仍然报 `parsed`」是被测试钉住的方向：页眉、图片、修订、合并与本地化标题之外的普通文档，`unsupported_features` 必须为空——记账不能变成对一切文档都喊 partial 的噪音。
+
+**契约层的结构校验（本轮增补）**：`validate_block` 过去只检查这些可选字段**在不在**，不检查形状，因此畸形表格或 `heading_level: 0` 也能入库。现在校验 `heading_level`（1–9 或缺失）、`ocr_confidence`（0–1 或缺失）、`formula_latex`（文本）、`bbox`（四个有限数）、`page_no`（≥1），以及 `table_cells`：**两种真实形状都接受**（Office/PDF 抽取的「行数组」与 OCR 表路径的「记录 + `cells`」，后者要求 `n_rows`/`n_cols` 为正整数），拒绝裸字符串、缺 `cells` 的记录、非序列行、非文本单元格与空网格；**行长度允许不等**，因为合并单元格产生的行本来就比网格短，拒绝它们等于拒绝真实文档。
 - **Office/CAD 解析器已实现（API 0.29.0/0.30.0）**：`office_object`/`sheet_range` 由 `ingestion/office.py` 产出（DOCX/PPTX/XLSX，注册适配器并在包内索引判定子类型），`cad_entity` 由 `ingestion/cad_adapter.py` 产出（原生 DXF，注册 `dxf-native`）；三者都映射进统一契约并写库。仍缺的是**图纸 PDF/DWG 转换**与 **Office 合并单元格/公式语义**（见上文两节）。
 - **`Chunk`、`DocumentFact`、`DrawingFeature` 未纳入本契约**：现有存储与检索尚未统一，留待后续阶段。
 - 契约版本为 `parse-contract-v1`；变更契约需同时更新测试与本文件。

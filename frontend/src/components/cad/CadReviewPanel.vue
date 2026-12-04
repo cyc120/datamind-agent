@@ -358,36 +358,41 @@ const tuple = computed(() => [
 
 <style scoped>
 .cad-section {
-  margin: 0 0 22px;
-  padding: 14px 16px;
+  margin: 0 0 20px;
+  padding: 16px 20px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
 .cad-sec-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0 0 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
-/* 段内小标题与其它页统一：蓝色、15px、600（原来是 14px 灰黑） */
 .cad-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 16px 0 6px;
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .cad-hint {
   margin: 0 0 8px;
   font-size: 13.5px;
   line-height: 1.75;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .cad-emph {
   color: var(--color-body);
 }
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 CadPage 的 .cad-note 同一套写法）。
-   类名前缀 cad- 不会撞 Tailwind 工具类。 */
 .cad-note {
   margin: 0 0 8px;
   padding: 0;
@@ -398,7 +403,7 @@ const tuple = computed(() => [
   gap: 5px;
   font-size: 13.5px;
   line-height: 1.75;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .cad-note > li {
   position: relative;
@@ -409,41 +414,41 @@ const tuple = computed(() => [
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .cad-note b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .cad-note .is-tech {
-  font-size: 12.5px;
-  color: var(--color-body);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
 .cad-note code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-subtle);
   border-radius: 5px;
   padding: 1px 5px;
 }
 .cad-honesty {
-  color: #b45309;
+  color: var(--color-warn);
 }
 .cad-hint code,
 .cad-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
-  background: rgba(15, 23, 42, 0.06);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 5px;
   padding: 1px 5px;
   color: var(--color-text);
 }
 .cad-semantics {
   margin: 0 0 10px;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 /* 去框：改成左侧 2px 橙细线分组，不加底色、不加圆角。原来这些提示是「描边 + 浅橙底 + 深橙字」的卡片，与全站其它警示块不统一。橙 = 警示语义保留在这条线上。 */
@@ -451,7 +456,7 @@ const tuple = computed(() => [
   margin: 0 0 18px;
   padding: 2px 0 2px 16px;
   border: 0;
-  border-left: 2px solid #d97706;
+  border-left: 2px solid var(--color-warn);
   border-radius: 0;
   background: none;
   font-size: 13.5px;
@@ -480,11 +485,11 @@ const tuple = computed(() => [
 .cad-table th {
   color: var(--color-muted);
   font-weight: 500;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   white-space: nowrap;
 }
 .cad-table tbody tr.cad-is-selected {
-  background: rgba(37, 99, 235, 0.08);
+  background: var(--color-info-soft);
 }
 .cad-table tbody tr[data-testid='cad-association-row'] {
   cursor: pointer;
@@ -503,7 +508,7 @@ const tuple = computed(() => [
 .cad-meta {
   display: inline-block;
   margin-left: 6px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-text);
   line-height: 1.6;
 }
@@ -516,20 +521,26 @@ const tuple = computed(() => [
   padding: 8px 10px;
   border: 1px solid var(--color-line);
   border-radius: 12px;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   margin-bottom: 8px;
 }
-/* 「逐条复核」小按钮：与其它按钮统一成蓝底白字加粗椭圆（原来是白底细描边） */
 .cad-mini {
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   padding: 4px 12px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.cad-mini:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .cad-mini:disabled {
   opacity: 0.6;
@@ -547,13 +558,13 @@ const tuple = computed(() => [
   padding: 8px 10px;
   border: 1px solid var(--color-line);
   border-radius: 12px;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
 }
 .cad-hist-idx {
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-muted);
   margin-right: 6px;
 }
@@ -570,14 +581,13 @@ const tuple = computed(() => [
   border: 1px solid var(--color-line);
   border-radius: 12px;
   padding: 12px 14px;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
 }
-/* 表单小标题与其它页统一：蓝色、15px、600（原来是 14px 灰黑） */
 .cad-form h4 {
   margin: 0 0 10px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .cad-field {
   border: 0;
@@ -589,9 +599,9 @@ const tuple = computed(() => [
   align-items: baseline;
 }
 .cad-field legend {
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   margin-bottom: 4px;
 }
 .cad-field label {
@@ -608,7 +618,7 @@ const tuple = computed(() => [
 }
 .cad-textarea span {
   display: block;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-muted);
   margin-bottom: 4px;
 }
@@ -618,16 +628,23 @@ const tuple = computed(() => [
   font-size: 14px;
   line-height: 1.7;
   padding: 8px 10px;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-strong);
   border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
   resize: vertical;
   box-sizing: border-box;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.cad-textarea textarea:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 .cad-tuple {
   margin: 0 0 10px;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 .cad-tuple summary {
@@ -640,20 +657,19 @@ const tuple = computed(() => [
   gap: 2px 12px;
 }
 .cad-tuple dt {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 .cad-tuple dd {
   margin: 0;
   word-break: break-all;
 }
-/* 去框：改成左侧 2px 橙细线分组，不加底色、不加圆角。原来这些提示是「描边 + 浅橙底 + 深橙字」的卡片，与全站其它警示块不统一。橙 = 警示语义保留在这条线上。 */
 .cad-blocked {
-  margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  border-left: 2px solid var(--color-warn);
+  border-radius: 10px;
+  background: var(--color-warn-soft);
   font-size: 13.5px;
   line-height: 1.8;
   color: var(--color-text);
@@ -666,20 +682,21 @@ const tuple = computed(() => [
   padding-left: 18px;
   line-height: 1.7;
 }
-/* 提交按钮本来就是蓝底，补齐加粗以与「模型接入」页的按钮等价 */
 .cad-submit {
   font: inherit;
   font-size: 14px;
   font-weight: 600;
   padding: 8px 20px;
-  border-radius: 999px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: var(--color-accent);
-  color: #fff;
+  color: #ffffff;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s;
 }
 .cad-submit:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-accent-hover);
   color: #ffffff;
 }
 .cad-submit:disabled {
@@ -695,11 +712,11 @@ const tuple = computed(() => [
 .cad-ok {
   margin: 0 0 10px;
   padding: 8px 10px;
-  border: 1px solid rgba(22, 163, 74, 0.35);
+  border: 1px solid var(--color-ok-soft);
   border-radius: 12px;
-  background: rgba(22, 163, 74, 0.07);
+  background: var(--color-ok-soft);
   font-size: 13.5px;
-  color: #15803d;
+  color: var(--color-ok);
   line-height: 1.7;
 }
 .cad-foot {

@@ -136,7 +136,6 @@ SPACE_NAMESPACE = 'datamind-wiki-space-v1'
 ENTRY_ID_RE = re.compile(r'^wiki-[0-9a-f]{24}$')
 REVISION_ID_RE = re.compile(r'^wrev-[0-9a-f]{24}$')
 ASSERTION_ID_RE = re.compile(r'^wassert-[0-9a-f]{24}$')
-EVIDENCE_REF_ID_RE = re.compile(r'^wev-[0-9a-f]{24}$')
 RELATION_ID_RE = re.compile(r'^wrel-[0-9a-f]{24}$')
 REVIEW_EVENT_ID_RE = re.compile(r'^wevt-[0-9a-f]{24}$')
 SPACE_ID_RE = re.compile(r'^wsp-[0-9a-f]{24}$')
@@ -153,8 +152,6 @@ APPEND_ONLY_SQLSTATE = {
     'WIKI3': 'WIKI_IDEMPOTENCY_CONFLICT',
     'WIKI4': 'WIKI_VERSION_CONFLICT',
 }
-#: 业务键唯一约束的 SQLSTATE：并发创建同一业务键时要归一到同一行（见 create_entry）。
-UNIQUE_VIOLATION = '23505'
 
 
 # ---------------------------------------------------------------------------

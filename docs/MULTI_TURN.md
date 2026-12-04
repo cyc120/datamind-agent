@@ -159,4 +159,4 @@ POST /v1/chat
 * **历史不参与证据**：文档链路的引用只能来自检索到的 chunk，历史文本不会成为引用或
   `retrieved_evidence`；SQL 链路的历史不是 catalog、不是 schema、不是 SQL。
 * **可信度未据此调整**：多轮请求不会因为“有历史”而抬高或降低 `confidence_level`。
-* **前端未接入**：本文件只描述 API 契约；`web/**` 未改动，本轮不涉及界面上的多轮体验。
+* **前端接入说明**：本文件核心章节描述后端 API 契约；新版 Vue 聊天界面现已通过 `frontend/src/components/chat/history.ts` 在提问请求中按上述上限携带客户端 `history`，服务端仍保持无状态与上述全部边界。

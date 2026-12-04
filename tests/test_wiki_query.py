@@ -969,6 +969,22 @@ class WikiQueryDatabaseTest(unittest.TestCase):
                          relation_type, relation_type))
         return relation_id_value
 
+    def _make_run_with_trace(self):
+        run_id = 'run-' + uuid.uuid4().hex[:16]
+        session_id = 'session-' + uuid.uuid4().hex[:16]
+        events = ('run.started', 'query.parsed', 'plan.created', 'retrieval.started',
+                  'retrieval.completed', 'evidence.selected', 'answer.completed', 'run.completed')
+        with self.conn.cursor() as cur:
+            cur.execute('''INSERT INTO chat_sessions(session_id, user_id, title)
+                VALUES (%s, %s, 'Wiki 查询测试')''', (session_id, self.user_a))
+            cur.execute('''INSERT INTO runs(run_id, conversation_id, question, status)
+                VALUES (%s, %s, '设备续航是多少？', 'COMPLETED')''', (run_id, session_id))
+            for index, event_type in enumerate(events):
+                cur.execute('''INSERT INTO trace_events(event_id, run_id, event_type, started_at)
+                    VALUES (%s, %s, %s, now() + %s * interval '1 second')''',
+                            (f'{run_id}-{index}', run_id, event_type, index))
+        return run_id
+
     def _make_evidence_ref(self, space_id):
         from datamind import wiki as service
         evidence_ref_id = 'wev-' + uuid.uuid4().hex[:24]
@@ -1154,6 +1170,37 @@ class WikiQueryDatabaseTest(unittest.TestCase):
         self.assertEqual(two_hops['data']['truncated'], False,
                          '没有更深邻居时不该假报"被深度截断"')
 
+    def test_restore_three_pages_queries_candidates_once_and_preserves_cursor(self):
+        from unittest.mock import patch
+        ids = [self._make_entry(self.user_a, str(i), str(i), 'published') for i in range(3)]
+        self._make_relation(self.entry_a, self._head_revision(self.entry_a), self.entry_a, ids[0])
+        args = wiki.space_for_user(self.user_a), self.dsn, self.identity_a
+        with patch.object(wiki_query, '_graph_nodes', wraps=wiki_query._graph_nodes) as nodes, \
+             patch.object(wiki_query, '_graph_relations', wraps=wiki_query._graph_relations) as edges:
+            cursor, pages = None, []
+            for _ in range(3):
+                page = wiki_query.space_graph(*args, limit=1, cursor=cursor)
+                pages.append(page)
+                cursor = page['paging']['next_cursor']
+            self.assertEqual((nodes.call_count, edges.call_count), (3, 3))
+            restored = wiki_query.space_graph(*args, limit=1, restore_pages=3)
+            self.assertEqual((nodes.call_count, edges.call_count), (4, 4))
+        for field in ('nodes', 'relations'):
+            self.assertEqual(restored['data'][field], [item for page in pages for item in page['data'][field]])
+        self.assertEqual(restored['paging'], pages[-1]['paging'])
+        self.assertEqual(restored['warnings'], pages[-1]['warnings'])
+        self.assertTrue(cursor)
+        self.assertEqual(len(wiki_query.space_graph(*args, limit=1, cursor=cursor)['data']['nodes']), 1)
+        for options in ({'restore_pages': 0}, {'restore_pages': 2, 'cursor': cursor}):
+            with self.assertRaises(HTTPException):
+                wiki_query.space_graph(*args, **options)
+        revoked = restored['data']['nodes'][0]['node_id']
+        with self.conn.cursor() as cur:
+            cur.execute('UPDATE wiki_entries SET owner_id=%s WHERE entry_id=%s', (self.user_b, revoked))
+        fresh = wiki_query.space_graph(*args, limit=1, restore_pages=3)
+        self.assertNotIn(revoked, [node['node_id'] for node in fresh['data']['nodes']])
+        self.assertTrue(all(revoked not in (e['src'], e['dst']) for e in fresh['data']['relations']))
+
     def test_cross_batch_half_edges_are_deferred_until_both_ends_are_loaded(self):
         """§4 语义 6：一批里只加载到一端时，那条边**不返回**；两端都加载后才给。"""
         second = self._make_entry(self.user_a, 'a-entry-2', '设备 A2', 'published')
@@ -1180,7 +1227,7 @@ class WikiQueryDatabaseTest(unittest.TestCase):
 
     def test_the_evidence_and_runs_layers_show_the_provenance_links(self):
         """#2 的 evidence / runs 图层与 #7 的来源展开走**同一份**授权投影。"""
-        run_id = 'run-894b0785725c45f3'
+        run_id = self._make_run_with_trace()
         ref = self._make_evidence_ref(wiki.space_for_user(self.user_a))
         revision = self._head_revision(self.entry_a)
         self._link_evidence(ref, revision, run_id)
@@ -1215,7 +1262,7 @@ class WikiQueryDatabaseTest(unittest.TestCase):
                          '词条筛选用在非词条图层上必须显式拒绝，不能默默忽略')
 
     def test_provenance_and_export_expose_evidence_runs_and_events(self):
-        run_id = 'run-894b0785725c45f3'
+        run_id = self._make_run_with_trace()
         ref = self._make_evidence_ref(wiki.space_for_user(self.user_a))
         entry_id_value = self._make_entry(
             self.user_a, 'a-entry-cited', '设备 A 引用', 'published',

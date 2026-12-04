@@ -9,8 +9,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from datamind.cache_paths import model_dir
+
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = ROOT / ".cache/ocr_models/ch_PP-OCRv5_rec_server.onnx"
+MODEL_PATH = model_dir("ocr_models") / "ch_PP-OCRv5_rec_server.onnx"
 MODEL_SHA = "e09385400eaaaef34ceff54aeb7c4f0f1fe014c27fa8b9905d4709b65746562a"
 TABLE_VERSION = "dark-header-grid-v1"
 

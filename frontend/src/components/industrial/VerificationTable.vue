@@ -14,6 +14,7 @@
  */
 import { computed, ref } from 'vue'
 import type { IndustrialResult, IndustrialRow, IndustrialIssue } from '../../api/types'
+import AppIcon from '../ui/AppIcon.vue'
 
 const props = defineProps<{ result: IndustrialResult }>()
 
@@ -161,7 +162,10 @@ const ruleLine = computed(() => {
 <template>
   <section v-if="rows.length" class="verify">
     <div class="v-head">
-      <h3 class="v-title">工业核验表</h3>
+      <h3 class="v-title">
+        <AppIcon name="shield" :size="15" class="v-title-icon" />
+        <span>工业核验表</span>
+      </h3>
       <span class="v-count">{{ filteredRows.length }} / {{ rows.length }} 条测量</span>
       <span v-if="result.model_used === false" class="v-chip" title="本次核验由规则与 SQL 完成，未调用大模型">规则核验 · 未用模型</span>
     </div>
@@ -262,9 +266,10 @@ const ruleLine = computed(() => {
 .verify {
   margin-top: 14px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 12px 12px 10px;
+  padding: 14px 16px 12px;
+  box-shadow: var(--shadow-card);
 }
 .v-head {
   display: flex;
@@ -272,47 +277,59 @@ const ruleLine = computed(() => {
   gap: 8px;
   flex-wrap: wrap;
 }
-/* 面板标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
 .v-title {
   margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 15px;
   font-weight: 600;
+  color: var(--color-text);
+  letter-spacing: -0.01em;
+}
+.v-title-icon {
   color: var(--color-accent);
+  flex-shrink: 0;
 }
 .v-count {
   font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--color-muted);
 }
-/* 右上角计数标签：蓝底白字加粗椭圆（原来是灰底描边） */
 .v-chip {
   margin-left: auto;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: #ffffff;
-  background: var(--color-accent);
-  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border: 1px solid rgba(29, 78, 216, 0.2);
   border-radius: 999px;
-  padding: 2px 9px;
+  padding: 2px 10px;
   white-space: nowrap;
 }
 .v-meta {
   margin: 8px 0 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  align-items: center;
+  gap: 5px 8px;
   font-size: 12.5px;
   line-height: 1.6;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .v-scope {
-  color: var(--color-body);
+  color: var(--color-text);
   font-weight: 600;
 }
 .v-ver {
   border: 1px solid var(--color-line);
-  border-radius: 4px;
-  padding: 0 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border-radius: 5px;
+  padding: 1px 6px;
+  background: var(--color-surface-subtle);
+  color: var(--color-body);
+  font-family: var(--font-mono);
+  font-size: 12px;
   cursor: help;
 }
 
@@ -322,59 +339,70 @@ const ruleLine = computed(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 9px 0 8px;
+  margin: 10px 0 10px;
 }
 .v-stat {
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
   border: 1px solid var(--color-line);
-  background: var(--color-ink);
-  border-radius: 8px;
-  padding: 4px 9px;
+  background: var(--color-surface-subtle);
+  border-radius: 9px;
+  padding: 5px 10px;
   font-family: inherit;
   font-size: 12.5px;
-  color: var(--color-body);
+  color: var(--color-muted);
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.15s;
 }
 .v-stat b {
-  font-size: 14.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--color-text);
 }
 .v-stat:hover:not(:disabled) {
-  border-color: rgba(15, 23, 42, 0.24);
+  border-color: var(--color-line-strong);
   background: var(--color-panel);
+  color: var(--color-text);
+  box-shadow: var(--shadow-xs);
 }
 .v-stat:disabled {
   cursor: default;
 }
 .v-stat.bad b {
-  color: #e11d48;
+  color: var(--color-danger);
 }
 .v-stat.warn b {
-  color: #d97706;
+  color: var(--color-warn);
 }
 .v-stat.active {
-  border-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(29, 78, 216, 0.42);
+  background: var(--color-accent-soft);
   color: var(--color-accent);
+  box-shadow: var(--shadow-xs);
 }
 .v-stat.active b {
   color: var(--color-accent);
 }
 .v-reset {
   margin-left: auto;
-  border: none;
-  background: none;
-  padding: 0;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  border-radius: 7px;
+  padding: 4px 10px;
   font-family: inherit;
-  font-size: 12.5px;
-  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-body);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .v-reset:hover {
-  text-decoration: underline;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 
 /* ── 表体：固定布局 + 容器内横向滚动，任何宽度下都不撑破对话框 ── */
@@ -382,60 +410,67 @@ const ruleLine = computed(() => {
   max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 10px;
+  background: var(--color-panel);
 }
 .v-table {
   width: 100%;
-  min-width: 660px;
+  min-width: 860px;
   table-layout: fixed;
   border-collapse: collapse;
   font-size: 13px;
 }
 .v-table th {
   text-align: left;
+  font-size: 12px;
   font-weight: 600;
   color: var(--color-muted);
-  background: var(--color-ink);
-  padding: 6px 7px;
+  background: var(--color-surface-subtle);
+  padding: 8px 8px;
   border-bottom: 1px solid var(--color-line);
   white-space: nowrap;
 }
 .v-table td {
   vertical-align: top;
-  padding: 6px 7px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--color-line);
   color: var(--color-text);
   word-break: break-word;
+}
+.v-table tbody tr:hover td {
+  background: var(--color-surface-subtle);
 }
 .v-table tr:last-child td {
   border-bottom: none;
 }
 .v-table th:nth-child(1) { width: 6.5%; }
 .v-table th:nth-child(2) { width: 8.5%; }
-.v-table th:nth-child(3) { width: 9%; }
-.v-table th:nth-child(4) { width: 9%; }
-.v-table th:nth-child(5) { width: 9%; }
+.v-table th:nth-child(3) { width: 8.5%; }
+.v-table th:nth-child(4) { width: 10%; }
+.v-table th:nth-child(5) { width: 10%; }
 .v-table th:nth-child(6) { width: 8.5%; }
 .v-table th:nth-child(7) { width: 9%; }
-.v-table th:nth-child(8) { width: 16.5%; }
-.v-table th:nth-child(9) { width: 24%; }
+.v-table th:nth-child(8) { width: 18.5%; }
+.v-table th:nth-child(9) { width: 20.5%; }
 
-/* 超限/冲突行整行可辨：左侧色条 + 极淡底色 */
+/* 超限/冲突行整行可辨：左侧色条 + 极淡语义底色 */
 .v-table tr.bad td {
-  background: rgba(225, 29, 72, 0.05);
+  background: rgba(190, 18, 60, 0.035);
 }
 .v-table tr.bad td:first-child {
-  box-shadow: inset 2px 0 0 #e11d48;
+  box-shadow: inset 2px 0 0 var(--color-danger);
 }
 .v-table tr.warn td {
-  background: rgba(217, 119, 6, 0.05);
+  background: rgba(180, 83, 9, 0.04);
 }
 .v-table tr.warn td:first-child {
-  box-shadow: inset 2px 0 0 #d97706;
+  box-shadow: inset 2px 0 0 var(--color-warn);
 }
 
 .c-batch {
   font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
 }
 /* 批次号 / 测量 ID 是标识符，窄视口下也不能折行（折成两行会被误读成两个值） */
 .v-table td.c-batch,
@@ -444,11 +479,12 @@ const ruleLine = computed(() => {
   word-break: normal;
 }
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
 }
 .c-rev {
   font-size: 12.5px;
+  font-family: var(--font-mono);
   color: var(--color-body);
 }
 /* 版本号 / 值 / 单位都是不可拆的整体。
@@ -460,6 +496,7 @@ const ruleLine = computed(() => {
   word-break: normal;
 }
 .v-table td.c-val {
+  white-space: nowrap;
   word-break: normal;
   overflow-wrap: normal;
 }
@@ -469,12 +506,16 @@ const ruleLine = computed(() => {
   white-space: nowrap;
 }
 .v-table td.c-val b {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
   color: var(--color-text);
 }
 .v-table td.c-val i {
   margin-left: 4px;
   font-style: normal;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   color: var(--color-muted);
 }
 .c-na {
@@ -483,119 +524,133 @@ const ruleLine = computed(() => {
 }
 .tag {
   display: inline-block;
-  font-size: 12.5px;
-  line-height: 1.6;
-  border-radius: 4px;
-  padding: 0 4px;
-  /* 允许在标签内部换行：宁可标签占两行，也不能溢出到相邻列上压住内容 */
-  white-space: normal;
+  font-size: 12px;
+  line-height: 1.5;
+  border-radius: 6px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  white-space: nowrap;
 }
 .tag.ok {
-  color: #15803d;
-  background: rgba(22, 163, 74, 0.10);
+  color: var(--color-ok);
+  background: var(--color-ok-soft);
+  border-color: rgba(21, 128, 61, 0.18);
 }
 .tag.bad {
-  color: #be123c;
-  background: rgba(225, 29, 72, 0.12);
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
+  border-color: rgba(190, 18, 60, 0.22);
   font-weight: 600;
 }
-/* 判据标签：橙底白字。原来是浅橙底 + 深橙字 #b45309，实心化后深橙压橙底读不出来；
-   橙色本身作为「待复核」语义保留。 */
 .tag.warn {
-  color: #ffffff;
+  color: var(--color-warn);
+  background: var(--color-warn-soft);
+  border-color: rgba(180, 83, 9, 0.24);
   font-weight: 600;
-  background: #d97706;
 }
 .tag.info {
-  color: #1d4ed8;
-  background: rgba(37, 99, 235, 0.10);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border-color: rgba(29, 78, 216, 0.2);
+  font-weight: 500;
 }
 
 /* ── 问题列：结论 + 冲突双方原值 + 原因 ── */
 .issue {
-  margin-bottom: 3px;
+  margin-bottom: 5px;
 }
 .issue:last-child {
   margin-bottom: 0;
 }
 .issue-kind {
   display: inline-block;
-  font-size: 12px;
-  border-radius: 4px;
-  padding: 0 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: 5px;
+  padding: 1px 6px;
   color: var(--color-body);
-  background: var(--color-ink);
+  background: var(--color-surface-sunken);
+  border: 1px solid var(--color-line);
 }
 .issue-kind.bad {
-  color: #be123c;
-  background: rgba(225, 29, 72, 0.12);
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
+  border-color: rgba(190, 18, 60, 0.22);
+  font-weight: 600;
 }
 .issue-kind.warn {
-  color: #ffffff; font-weight: 600;
-  background: #d97706;
+  color: var(--color-warn);
+  background: var(--color-warn-soft);
+  border-color: rgba(180, 83, 9, 0.24);
+  font-weight: 600;
 }
 .issue-pair {
   display: block;
-  font-size: 12.5px;
+  margin-top: 2px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   /* 优先在空格处换行，别把「报告」拆成「报 / 告」；实在放不下才允许任意断 */
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
 .issue-reason {
   display: block;
-  font-size: 9.5px;
+  margin-top: 2px;
+  font-size: 11.5px;
   line-height: 1.5;
-  color: var(--color-text);
-  word-break: break-all;
+  color: var(--color-muted);
+  word-break: break-word;
 }
 
-/* ── 规则列：rule_id 是审计标识，只能换行不能截断，字号压到 9.5px 换取整行可读 ── */
+/* ── 规则列：rule_id 是审计标识，只能换行不能截断 ── */
 .c-rules .rule {
   display: block;
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.55;
   color: var(--color-body);
   word-break: break-all;
 }
 .c-rules .rule.ok {
-  color: #15803d;
+  color: var(--color-ok);
 }
 .c-rules .rule.bad {
-  color: #be123c;
+  color: var(--color-danger);
 }
 .v-empty {
   margin: 0;
-  padding: 10px;
+  padding: 14px;
+  text-align: center;
   font-size: 13px;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .v-legend {
-  margin: 8px 0 0;
-  padding: 0;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-line);
   list-style: none;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.6;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
-/* 说明按条列出：每行一条、前面一个蓝点（与 GovernancePage 的 .gov-note 同一套写法）。 */
 .v-legend > li {
   position: relative;
-  padding-left: 14px;
+  padding-left: 12px;
 }
 .v-legend > li::before {
   content: '';
   position: absolute;
   left: 2px;
-  top: 0.62em;
-  width: 5px;
-  height: 5px;
+  top: 0.64em;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-line-strong);
 }
 </style>

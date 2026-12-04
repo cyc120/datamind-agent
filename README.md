@@ -6,7 +6,7 @@
 
 [快速开始](#快速开始) · [新版前端](#新版前端) · [开发与验证](#开发与验证) · [文档导航](#文档导航)
 
-**项目状态（2026-11-01）**：本仓库是该项目当前的工作状态。保留可运行的源码、演示数据、测试与设计文档；阶段性过程材料与打包产物已从工作区移除，如需追溯可查阅 Git 历史。Windows / macOS 一键演示包不再随仓库提供，本机运行方式见下文。
+**项目状态（2026-12）**：本仓库是该项目当前的工作状态。保留可运行的源码、演示数据、测试与设计文档；历史竞赛交付打包产物与运行过程报告已从版本控制移除，如需追溯可查阅 Git 历史。本地开发推荐按 [快速开始](#快速开始) 直接运行（`deploy/demo/` 目录保留历史离线镜像构建定义作为参考）。
 
 ## 能力与边界
 
@@ -15,7 +15,7 @@
 | 结构化问数 | Schema Linking、SQL 生成与校验、只读查询、结果验证、受限修复 | 演示范围包括零售、Chinook 和工业库；复杂查询与真实业务泛化需单独验收 |
 | 文档问答 | 混合检索、引用与定位、证据不足时拒答、显式多文件检索 | 多文件最多选择 8 份；相关片段覆盖不等于全文审阅 |
 | 工业跨源核验 | 温度规则、单位与版本核对、来源绑定、冲突证据与显式权威规则 | 受控演示材料与限定规则；不构成真实工厂的质量判定 |
-| 文件解析与复核 | PDF、扫描 OCR、公式、Office、DXF 适配；统一解析契约、定位、复核与审批 | 格式与资源上限见专题文档；上传后解析或审批成功不代表已建立问答索引 |
+| 文件解析与复核 | PDF、扫描 OCR、公式、Office、DXF、图片适配；统一解析契约、定位、复核与审批 | 格式与资源上限见专题文档；解析波次内建立切片与向量，但仍须复核审批且索引成功才可检索（详情见 [部署边界](docs/DEPLOYMENT_BOUNDARIES.md) §7） |
 | CAD 与尺寸 | 受控二维 DXF、资产版本、实体预览、关联复核、单条尺寸比较 | 不覆盖通用 DWG、复杂三维图纸或整批制造验收 |
 | 可解释执行 | HTTP/SSE、运行与证据 API、V-CAR 依赖计划、局部修复、预算与恢复 | 通用编排原语已有实现；真实视觉载荷与广泛来源裁决仍待扩展 |
 
@@ -41,7 +41,7 @@ cd datamind-agent
 
 ### 配置模型
 
-新版模型设置页面尚未接入。生成式问答需要在**启动 API 前**配置模型。首次运行可设置以下环境变量，替换模型 ID 与密钥：
+模型配置可通过启动后的 Vue 前端 `/#/model` 页面（侧栏左下角「模型配置」入口）或受认证保护的 `/v1/model/config`、`/v1/model/profiles` 管理；也可以在启动 API 前通过环境变量提供兜底配置（替换模型 ID 与密钥）：
 
 ```bash
 export NEW_API_BASE_URL="https://api.deepseek.com/v1"
@@ -108,7 +108,7 @@ Windows 下 Python 命令使用 `.venv\Scripts\python.exe`；下文 `.venv/bin/p
 | 文档问答 | 七天无理由退款的条件是什么？ |
 | 工业温度核验 | 2026 年 9 月 A102 工序 30 哪些批次温度超限？生产记录和质检报告是否一致？ |
 
-**仍待完善**：引用原文与页码显示、工业核验明细、窄屏证据入口及主题/导航问题；运行记录、模型接入、文件管理、字段复核与审批等新版页面待迁移。界面虽然显示多条消息，目前提问请求尚未携带历史上下文；后端多轮能力见 [多轮上下文](docs/MULTI_TURN.md)。
+**现行视图状态**：问数与问答（`/#/app`，支持携带多轮 `history` 上下文、引用原文与页码、证据轨迹及内嵌知识图谱）、运行记录（`/#/runs`）、数据治理聚合页（`/#/governance` 含字段复核 / 来源权威规则 / 图纸与实体 / 尺寸核验）、我的文件（`/#/files`）与模型配置（`/#/model`）均已由 Vue 应用接入真实后端；后端多轮契约见 [多轮上下文](docs/MULTI_TURN.md)。
 
 旧版 HTML / JS / CSS 已退役，旧页面深链不再适用。按优先级列出的修复与功能计划见 [新版前端评估与后续建议](docs/FRONTEND_NEXT_STEPS_20261010.md)。
 
@@ -149,35 +149,39 @@ SQL、RAG 与扫描 OCR 的核心依赖由启动脚本安装。严格复现已�
 
 ### 验证与评测
 
-完整回归包含 Office / CAD 测试，运行前安装固定版本依赖；快速启动安装的核心依赖不足以覆盖全部测试。
+完整回归包含 Office / CAD 测试。以下命令使用独立的 Python 3.14 环境。前端在 `frontend/` 运行 `npm ci && npm run build`，构建会先检查 Vue 组件类型。
 
 ```bash
-# 准备完整回归环境（包含 Office / CAD）
-.venv/bin/python -m pip install -r requirements.lock
+# 使用新的 Python 3.14 环境验收（包含 Office / CAD）
+python3.14 -m venv .cache/regression-env
+source .cache/regression-env/bin/activate
+python -m pip install -r requirements.lock
+python -m pip check
+python -m unittest tests.test_dependency_lock
 
 # 基础设施、只读权限与数据库/知识库不变量
-.venv/bin/python scripts/verify.py
+python scripts/verify.py
 
 # 前端布局与可点性（无头 Chrome + 真实鼠标事件；没有 Chrome 时明确跳过）
-.venv/bin/python scripts/verify_frontend_layout.py
+python scripts/verify_frontend_layout.py
 
-# 在临时元数据库副本运行完整回归
-.venv/bin/python scripts/test_isolated.py
+# 在独立的元数据库副本与临时页面图目录运行完整回归
+python scripts/test_isolated.py
 
 # 根据机读回归记录同步文档；--check 仅检查漂移
-.venv/bin/python scripts/status_sync.py
-.venv/bin/python scripts/status_sync.py --check
+python scripts/status_sync.py
+python scripts/status_sync.py --check
 ```
 
-`scripts/test_isolated.py` 会覆写机读回归记录 `reports/latest_regression.json`（`reports/` 为运行产物目录，不随仓库保留），包括使用 `--pattern` 的专项运行。发布完整回归结果时，应以最后一次**无参数全量运行**的记录为准，同时检查 `failures`、`errors` 和验证提交；执行数的 `N/N` 写法不代表通过率，也不是模型准确率。
+全量结果写入 `reports/latest_full.json`，成功且无跳过的全量另存 `reports/last_passing_full.json`。指定 `--pattern` 仅更新 `reports/latest_filtered.json`。运行 `scripts/status_sync.py` 后，发布摘要保存在 `data/evaluation/regression_status.json`。
 
 | 记录项 | 值 |
 | --- | --- |
 | 代码 API | **0.39.0** |
-| 完整隔离回归 | **1658/1658**（最近存档的全量执行口径，结果以机读记录为准） |
-| 验证基线 | 提交 `dab1233` 由 `scripts/test_isolated.py` 在克隆元数据库上运行 |
+| 最近全量回归 | 执行 3097，失败 0，错误 0，跳过 0；提交 `397caf7`，工作树有改动 |
+| 最近通过的全量基线 | 执行 3097，失败 0，错误 0，跳过 0；提交 `397caf7`，工作树有改动 |
 
-此回归记录对应**旧前端退役前的提交**，不能作为当前 Vue 页面迁移完成或当前 HEAD 已全量验收的证明。阶段评测、真实模型结果与合成样本边界见 [PROGRESS](PROGRESS.md)；不要跨阶段拼接成绩。
+上表记录对应各自的运行工作树。阶段评测、真实模型结果与合成样本边界见 [PROGRESS](PROGRESS.md)；不要跨阶段拼接成绩。
 
 ## 目录结构
 
@@ -209,5 +213,6 @@ Chinook SQL 随仓库提供，演示知识库见 [manifest](data/knowledge_base/
 | 私有 PDF | [离线准备](docs/PDF_PREPARATION.md) · [快照登记](docs/PDF_SNAPSHOT_REGISTRY.md) · [知识发布](docs/PDF_KNOWLEDGE_PUBLICATION.md) · [私有检索与回答](docs/PDF_PRIVATE_SEARCH.md) |
 | CAD 与尺寸 | [图纸资产流程](data/cad_demo/ASSET_WORKFLOW.md) · [关联复核](data/cad_demo/ASSOCIATION_REVIEW_WORKFLOW.md) · [尺寸核验](data/cad_demo/DIMENSION_SERVICE_WORKFLOW.md) |
 | 编排与性能 | [V-CAR](docs/VCAR.md) · [任务预算](docs/TASK_BUDGET.md) · [多轮上下文](docs/MULTI_TURN.md) · [性能](docs/PERFORMANCE.md) |
+| 查询优化与数据治理 | [仓库调研](docs/GOVERNANCE_REPO_SURVEY.md) · [可化用计划](docs/QUERY_GOVERNANCE_PLAN.md) |
 
 项目默认面向本机演示，API 与容器端口绑定回环地址。跨机或生产部署前，请按 [部署边界](docs/DEPLOYMENT_BOUNDARIES.md) 配置认证、代理、数据库角色与密钥；历史文档中的页面操作和阶段成绩按其对应版本理解。

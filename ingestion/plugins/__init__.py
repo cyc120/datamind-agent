@@ -35,8 +35,8 @@ from typing import Any
 from datamind.plugin import ConfigError, Context, PluginError
 from datamind.plugin.manifest import ParserPluginManifest, ParserRegistry
 
-from . import (dxf_plugin, measurement_json_plugin, office_plugin, ohr_json_plugin,
-               pdf_plugin)
+from . import (dxf_plugin, image_plugin, measurement_json_plugin, office_plugin,
+               ohr_json_plugin, pdf_plugin)
 
 __all__ = ['LoadedPlugin', 'builtin_manifests', 'default_context', 'ensure_loaded',
            'loaded_plugins', 'parser_inventory']
@@ -78,7 +78,7 @@ class LoadedPlugin:
 def builtin_manifests() -> tuple[ParserPluginManifest, ...]:
     """Every built-in parser manifest, in registration order."""
     return (pdf_plugin.MANIFEST, ohr_json_plugin.MANIFEST, *office_plugin.MANIFESTS,
-            dxf_plugin.MANIFEST, measurement_json_plugin.MANIFEST)
+            image_plugin.MANIFEST, dxf_plugin.MANIFEST, measurement_json_plugin.MANIFEST)
 
 
 def default_context() -> Context:

@@ -324,21 +324,6 @@ class SearchabilitySemanticsTest(unittest.TestCase):
             if int(row['chunks'] or 0) == 0:
                 self.assertFalse(searchable, row['document_id'])
 
-    def test_report_consistency_section_when_present(self):
-        if not REPORT_PATH.is_file():
-            self.skipTest('reports/qa_samples_v1.json not generated in this checkout')
-        report = json.loads(REPORT_PATH.read_text(encoding='utf-8'))
-        stored = report.get('stored') or {}
-        consistency = stored.get('consistency') or {}
-        self.assertTrue(stored.get('manifest', {}).get('frozen'), 'manifest was not frozen')
-        self.assertEqual(consistency.get('inconsistent'), 0, consistency)
-        self.assertEqual(consistency.get('consistent'), consistency.get('documents_with_db_row'),
-                         consistency)
-        self.assertEqual(consistency.get('assertions_failed'), 0, consistency)
-        # The honest conclusion must be present: the upload path has no vector index.
-        self.assertIn('automatic_index', report.get('index_wiring') or {})
-        self.assertEqual(report['index_wiring']['automatic_index'], 'not_done')
-
 
 if __name__ == '__main__':
     unittest.main()

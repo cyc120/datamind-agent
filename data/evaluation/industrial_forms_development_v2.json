@@ -3,7 +3,7 @@
   "stage": "development",
   "provenance": "Synthetic forms authored by the implementer; no independent factory data or blind benchmark.",
   "development_participation": true,
-  "source_file": "output/pdf/industrial_forms_development_v2.pdf",
+  "source_file": "data/industrial_demo/industrial_forms_development_v2.pdf",
   "cases": [
     {
       "case_id": "development-native-1",

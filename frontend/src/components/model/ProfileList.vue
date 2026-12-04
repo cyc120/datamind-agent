@@ -188,15 +188,22 @@ function headerSummary(profile: ModelProfile): string {
   border: 1px solid var(--color-line);
   border-radius: 12px;
   background: var(--color-panel);
-  padding: 12px 14px;
+  padding: 13px 15px;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.mpl-card:hover {
+  border-color: var(--color-line-strong);
+  box-shadow: var(--shadow-card);
 }
 .mpl-card.is-editing {
   border-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.05);
+  box-shadow: 0 0 0 2px var(--color-accent-soft), var(--shadow-card);
 }
-/* 激活项：左侧竖线用主题蓝，与站内其它「当前/激活」保持同一套颜色语言。 */
+/* 激活项：整框高亮，不用左侧竖线（用户要求去掉方框上的蓝色竖线）。 */
 .mpl-card.is-active {
-  border-left: 3px solid var(--color-accent);
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .mpl-head {
   display: flex;
@@ -211,42 +218,48 @@ function headerSummary(profile: ModelProfile): string {
 /* 药丸统一蓝底白字加粗椭圆（含「OpenAI 兼容」这个基础款 —— 用户指出它漏网了）。
    原来是浅底细描边黑字，与 tone-ok / tone-on 不一致。 */
 .mpl-pill {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
   white-space: nowrap;
 }
+/* 状态徽标三态：浅底 + 同色深字（原来是三种都渲染成饱和蓝底白字，等于没有区分）。 */
 .mpl-pill.tone-ok {
-  color: #ffffff; font-weight: 600;
+  color: var(--color-ok);
+  font-weight: 500;
   border-color: transparent;
-  background: var(--color-accent);
+  background: var(--color-ok-soft);
 }
 .mpl-pill.tone-on {
-  color: #ffffff; font-weight: 600;
+  color: var(--color-info);
+  font-weight: 500;
   border-color: transparent;
-  background: var(--color-accent);
+  background: var(--color-info-soft);
 }
 .mpl-pill.tone-muted {
-  color: #ffffff;
-  background: var(--color-accent);
+  color: var(--color-muted);
+  background: var(--color-surface-sunken);
 }
 .mpl-model {
   margin: 8px 0 2px;
-  font-size: 14px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
   color: var(--color-text);
   word-break: break-all;
 }
 .mpl-model.is-missing {
-  color: #d97706;
+  font-family: var(--font-sans);
+  color: var(--color-warn);
 }
 .mpl-meta {
   margin: 2px 0 0;
-  font-size: 13px;
-  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  color: var(--color-muted);
   word-break: break-all;
 }
 .mpl-actions {
@@ -256,30 +269,40 @@ function headerSummary(profile: ModelProfile): string {
   gap: 6px;
   margin-top: 10px;
 }
-/* 配置项里的「编辑 / 测试」：与同卡片里红底实心的「删除」统一成一组按钮。
-   原来是白底细描边，和「删除」放一起不像同一套。 */
 .mpl-btn {
   font: inherit;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   padding: 4px 12px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-text);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .mpl-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-surface-subtle);
 }
 .mpl-btn:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: default;
 }
-.mpl-btn.is-danger { color: #ffffff; font-weight: 600; border-color: transparent; background: #e11d48; }
+.mpl-btn.is-danger {
+  color: var(--color-danger);
+  font-weight: 600;
+  border-color: rgba(190, 18, 60, 0.26);
+  background: var(--color-danger-soft);
+}
+.mpl-btn.is-danger:hover:not(:disabled) {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #ffffff;
+}
 .mpl-confirm {
-  font-size: 13px;
-  color: #e11d48;
+  font-size: 13.5px;
+  color: var(--color-danger);
 }
 </style>

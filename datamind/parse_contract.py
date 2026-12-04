@@ -157,13 +157,40 @@ _TIME_UNITS = ('s', 'ms', 'us', 'ns', 'iso8601', 'frame')
 _BBOX_EPSILON = 0.5
 
 _ADAPTERS: dict = {}
-# Signature sniffing answers "what is this really"; the extension is only a declared hint.
-_MAGIC = ((b'%PDF-', 'application/pdf'), (b'\x89PNG\r\n\x1a\n', 'image/png'),
-          (b'\xff\xd8\xff', 'image/jpeg'), (b'PK\x03\x04', 'application/zip'))
 OCTET_STREAM = 'application/octet-stream'
 # 二维图纸：DXF 可原生读取；DWG 是专有二进制格式，需要外部转换器。
 DXF_MEDIA_TYPE = 'image/vnd.dxf'
 DWG_MEDIA_TYPE = 'image/vnd.dwg'
+
+#: Bytes read for signature sniffing. The PDF header only has to appear somewhere within
+#: the first 1024 bytes (PDF 32000-1 §7.5.2) and real producers prepend a UTF-8 BOM, a
+#: blank line or transport padding, so a 512-byte window read from offset 0 reported a
+#: perfectly readable PDF as an unknown binary.
+_HEADER_WINDOW = 1024
+_PDF_HEADER = b'%PDF-'
+#: A UTF-8 BOM is not whitespace, so `lstrip()` does not remove it; text-shaped formats
+#: (ASCII DXF) may carry one and must still be recognised.
+_TEXT_BOM = b'\xef\xbb\xbf'
+#: DWG version tags: AC1.2–AC2.21 (pre-R13) and AC10xx. ASCII DXF always opens with the
+#: group code `0`, so this tag can never be confused with one.
+_DWG_VERSION = re.compile(rb'^AC(?:1\.\d+|2\.\d+|10\d\d)')
+
+# Signature sniffing answers "what is this really"; the extension is only a declared hint.
+# Every entry is an exact leading-byte signature, never a heuristic: a format whose bytes
+# cannot be established with certainty stays `application/octet-stream` instead of a guess.
+_MAGIC = (
+    (b'\x89PNG\r\n\x1a\n', 'image/png'),
+    (b'\xff\xd8\xff', 'image/jpeg'),
+    (b'GIF87a', 'image/gif'),
+    (b'GIF89a', 'image/gif'),
+    (b'II*\x00', 'image/tiff'),
+    (b'MM\x00*', 'image/tiff'),
+    # Legacy binary Office (DOC/XLS/PPT) and other OLE2 compound files share one container
+    # signature; the OLE directory, not the leading bytes, holds the subtype.
+    (b'\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', 'application/x-ole-storage'),
+    (b'{\\rtf', 'application/rtf'),
+    (b'PK\x03\x04', 'application/zip'),
+)
 # OOXML packages are all ZIP containers, so the subtype needs the archive index, not the
 # leading bytes. Anything unrecognised stays a plain ZIP instead of being guessed.
 OOXML_MEDIA_TYPES = {
@@ -171,6 +198,36 @@ OOXML_MEDIA_TYPES = {
     'ppt/presentation.xml': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     'xl/workbook.xml': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 }
+#: ZIP containers that state their own type in an uncompressed `mimetype` member (ODF, EPUB).
+#: OOXML cannot use that member — its three subtypes share one package shape and are told
+#: apart by their main part — so both families are checked. A ZIP matching neither stays a
+#: plain ZIP: inferring a subtype from an arbitrary archive is a guess this contract refuses.
+ZIP_MIMETYPE_MEDIA_TYPES = frozenset((
+    'application/epub+zip',
+    'application/vnd.oasis.opendocument.text',
+    'application/vnd.oasis.opendocument.spreadsheet',
+    'application/vnd.oasis.opendocument.presentation',
+    'application/vnd.oasis.opendocument.graphics',
+    'application/vnd.oasis.opendocument.text-template',
+    'application/vnd.oasis.opendocument.spreadsheet-template',
+    'application/vnd.oasis.opendocument.presentation-template',
+    'application/vnd.oasis.opendocument.graphics-template',
+))
+#: Upper bound on the `mimetype` member read: the declaration is a short ASCII string, and a
+#: hostile archive must not turn a bounded 1 KiB header check into an unbounded read.
+_MIMETYPE_MAX_BYTES = 255
+
+#: How the *declared* (extension-derived) media type relates to the *detected* signature.
+#: One state per file, so "what the name claims" and "what the bytes are" never collapse
+#: into one ambiguous value.
+RECOGNITION_MATCHED = 'matched'
+RECOGNITION_MISMATCH = 'mismatch'
+RECOGNITION_NO_SIGNATURE = 'no_signature'
+RECOGNITION_UNREADABLE = 'unreadable'
+#: No declared value was available, so there is nothing to compare the signature against.
+RECOGNITION_UNKNOWN = 'unknown'
+RECOGNITION_STATES = (RECOGNITION_MATCHED, RECOGNITION_MISMATCH, RECOGNITION_NO_SIGNATURE,
+                      RECOGNITION_UNREADABLE, RECOGNITION_UNKNOWN)
 
 
 def fail(code, **context):
@@ -461,6 +518,69 @@ def pdf_region_locator(*, document_id, source_version, page_no, bbox, page_width
     return validate_locator(payload)
 
 
+def _validate_table_cells(cells, subject='block'):
+    """Validate a table's cell grid, in either shape the parsers really produce.
+
+    Two shapes exist and both are legitimate: the Office/PDF-extraction shape is a list of
+    rows of text, while the OCR table path carries a record (`n_rows`/`n_cols`/`cells` plus
+    the recognition metadata). What is refused is a shape a citation could not be read back
+    from — a bare string, a record without `cells`, a row that is not a sequence, or a cell
+    that is neither text nor an explicit null.
+
+    Row lengths are deliberately **not** required to be equal: a merged cell legitimately
+    produces a row shorter than the grid, and refusing that would reject real documents.
+    """
+    if isinstance(cells, dict):
+        if 'cells' not in cells:
+            fail('PARSE_BLOCK_INVALID', subject=subject, reason='table_cells_record')
+        for key in ('n_rows', 'n_cols'):
+            if key in cells and (isinstance(cells[key], bool) or not isinstance(cells[key], int)
+                                 or cells[key] < 1):
+                fail('PARSE_BLOCK_INVALID', subject=subject, reason='table_cells_record')
+        cells = cells['cells']
+    if not _sequence(cells) or len(cells) == 0:
+        fail('PARSE_BLOCK_INVALID', subject=subject, reason='table_cells')
+    for row in cells:
+        if not _sequence(row) or len(row) == 0:
+            fail('PARSE_BLOCK_INVALID', subject=subject, reason='table_cells_row')
+        for cell in row:
+            if cell is not None and not isinstance(cell, str):
+                fail('PARSE_BLOCK_INVALID', subject=subject, reason='table_cells_cell')
+
+
+def _validate_block_optional_fields(data):
+    """Validate the optional structured fields, not just their presence.
+
+    These are the fields an adapter fills from a real object model. The contract does not
+    re-derive any of them, but it does refuse values the store or a citation could not carry
+    honestly: a heading level no outline can produce, a confidence outside 0–1, a bounding
+    box that is not four finite numbers, a page number below 1.
+    """
+    level = data.get('heading_level')
+    if level is not None:
+        # 1–9: OOXML stores outline levels 0-based, so a real heading is never outside this.
+        if isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= 9:
+            fail('PARSE_BLOCK_INVALID', subject='block', reason='heading_level')
+    confidence = data.get('ocr_confidence')
+    if confidence is not None:
+        if (isinstance(confidence, bool) or not _number(confidence)
+                or not 0.0 <= float(confidence) <= 1.0):
+            fail('PARSE_BLOCK_INVALID', subject='block', reason='ocr_confidence')
+    latex = data.get('formula_latex')
+    if latex is not None and not isinstance(latex, str):
+        fail('PARSE_BLOCK_INVALID', subject='block', reason='formula_latex')
+    bbox = data.get('bbox')
+    if bbox is not None:
+        if not _sequence(bbox) or len(bbox) != 4 or any(not _number(value) for value in bbox):
+            fail('PARSE_BLOCK_INVALID', subject='block', reason='bbox')
+    page_no = data.get('page_no')
+    if page_no is not None:
+        if isinstance(page_no, bool) or not isinstance(page_no, int) or page_no < 1:
+            fail('PARSE_BLOCK_INVALID', subject='block', reason='page_no')
+    if data.get('table_cells') is not None:
+        _validate_table_cells(data['table_cells'])
+
+
 def validate_block(payload):
     """Validate one document block, including its locator.
 
@@ -493,6 +613,7 @@ def validate_block(payload):
         fail('PARSE_BLOCK_INVALID', subject='block', reason='content_hash')
     if not isinstance(data['native_attributes'], dict) or not isinstance(data['quality'], dict):
         fail('PARSE_BLOCK_INVALID', subject='block', reason='native_attributes_or_quality')
+    _validate_block_optional_fields(data)
     locator = validate_locator(data['locator'])
     if locator.payload['document_id'] != data['document_id']:
         fail('PARSE_BLOCK_INVALID', subject='block', reason='locator_document_mismatch')
@@ -650,41 +771,127 @@ def _unregister_adapter(name):
     return record
 
 
-def _ooxml_subtype(path):
-    """Distinguish an OOXML subtype from a plain ZIP by its package index."""
+def _zip_subtype(path):
+    """Distinguish a known ZIP-based document container from a plain ZIP.
+
+    Two families are recognised: OOXML by its main-part path (`word/document.xml` …) and
+    containers that declare their own type in a `mimetype` member (ODF, EPUB). Everything
+    else stays `application/zip` — the honest answer for an archive this contract cannot
+    classify, and deliberately not `application/octet-stream` (the bytes *are* a ZIP).
+
+    The archive index is read, never extracted, and the one member this reads is bounded so
+    a hostile package cannot make the header check unbounded.
+    """
     try:
         with zipfile.ZipFile(path) as archive:
             names = set(archive.namelist())
-    except (zipfile.BadZipFile, OSError):
+            for marker, media_type in OOXML_MEDIA_TYPES.items():
+                if marker in names:
+                    return media_type
+            if 'mimetype' in names:
+                info = archive.getinfo('mimetype')
+                if 0 < info.file_size <= _MIMETYPE_MAX_BYTES:
+                    declared = archive.read('mimetype').decode('ascii', 'ignore').strip()
+                    if declared in ZIP_MIMETYPE_MEDIA_TYPES:
+                        return declared
+    except (zipfile.BadZipFile, OSError, ValueError, KeyError, RuntimeError,
+            NotImplementedError, UnicodeError):
         return None
-    for marker, media_type in OOXML_MEDIA_TYPES.items():
-        if marker in names:
-            return media_type
     return None
+
+
+def _is_bmp(head):
+    """BMP carries only a two-byte tag, so the spec's zeroed reserved field is also required.
+
+    Without that second condition any text file starting with `BM` would be reported as a
+    bitmap — a guess, which this contract refuses elsewhere.
+    """
+    return head[:2] == b'BM' and len(head) >= 10 and head[6:10] == b'\x00\x00\x00\x00'
+
+
+def _is_webp(head):
+    """WEBP is a RIFF container whose form type is `WEBP` (RIFF is also AVI/WAV)."""
+    return head[:4] == b'RIFF' and len(head) >= 12 and head[8:12] == b'WEBP'
+
+
+def _is_ascii_dxf(head):
+    """An ASCII DXF opens with group code `0` followed by a `SECTION` group.
+
+    The first non-blank line must be **exactly** the group code `0`: a log line that merely
+    begins with a `0` (`0abc … SECTION …`) is not a drawing, and treating it as one sent
+    mislabelled text into the CAD reader. A UTF-8 BOM is tolerated. The whole check stays
+    inside the header window, so no full-file scan happens here.
+    """
+    text = head[len(_TEXT_BOM):] if head.startswith(_TEXT_BOM) else head
+    first = next((line for line in text.splitlines() if line.strip()), b'')
+    if first.strip() != b'0':
+        return False
+    return b'SECTION' in text.upper()
+
+
+def _pdf_in_window(head):
+    """The PDF header may sit anywhere in the first 1024 bytes, not only at offset 0."""
+    return _PDF_HEADER in head[:_HEADER_WINDOW]
 
 
 def detect_media_type(path):
     """Sniff a file signature; unknown content is reported, never guessed from a name."""
     try:
         with open(path, 'rb') as handle:
-            head = handle.read(512)
+            head = handle.read(_HEADER_WINDOW)
     except OSError:
         fail('PARSE_MEDIA_UNREADABLE', path=str(path))
     if head.startswith(b'AutoCAD Binary DXF'):
         return DXF_MEDIA_TYPE
-    if head[:4] == b'AC10' and b'SECTION' not in head.upper():
+    if _DWG_VERSION.match(head) and b'SECTION' not in head.upper():
         # A DWG also starts with its version tag; without an external converter it is
         # reported as DWG rather than being mistaken for a readable DXF.
         return DWG_MEDIA_TYPE
-    stripped = head.lstrip()[:64].upper()
-    if stripped.startswith(b'0') and b'SECTION' in head.upper():
+    if _is_ascii_dxf(head):
         return DXF_MEDIA_TYPE
+    if _is_webp(head):
+        return 'image/webp'
+    if _is_bmp(head):
+        return 'image/bmp'
+    # Exact leading-byte signatures are checked **before** the tolerant PDF window scan:
+    # the window accepts a header anywhere in the first 1024 bytes, so a ZIP (or any other
+    # container) that merely has `%PDF-` somewhere in its opening bytes must still be
+    # reported as its own container rather than as a PDF.
     for magic, media_type in _MAGIC:
         if head.startswith(magic):
             if media_type == 'application/zip':
-                return _ooxml_subtype(path) or media_type
+                return _zip_subtype(path) or media_type
             return media_type
+    if _pdf_in_window(head):
+        return 'application/pdf'
     return OCTET_STREAM
+
+
+def classify_recognition(declared, detected):
+    """Separate the two answers a file type really has: declared hint vs read signature.
+
+    `detected == OCTET_STREAM` is **not** a mismatch: it means no signature matched, which
+    is the honest answer for a format this contract cannot establish from bytes (JSON,
+    plain text, an opaque container). Calling that a mismatch would accuse a correctly
+    labelled file of lying. `detected is None` means the bytes were never read at all.
+
+    The comparison is case-insensitive and never raises: an unusable declared value is
+    reported as `None` rather than turning a report into an error, and a missing declared
+    value yields `RECOGNITION_UNKNOWN` because there is nothing to compare.
+    """
+    declared = declared.strip() if isinstance(declared, str) and declared.strip() else None
+    detected = detected.strip() if isinstance(detected, str) and detected.strip() else None
+    if detected is None:
+        state = RECOGNITION_UNREADABLE
+    elif declared is None:
+        state = RECOGNITION_UNKNOWN
+    elif detected == OCTET_STREAM:
+        state = RECOGNITION_NO_SIGNATURE
+    elif detected.lower() == declared.lower():
+        state = RECOGNITION_MATCHED
+    else:
+        state = RECOGNITION_MISMATCH
+    return {'state': state, 'declared': declared, 'detected': detected}
 
 
 def dispatch(media_type, **kwargs):

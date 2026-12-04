@@ -400,39 +400,44 @@ function resolutionText(v: any): string {
 .head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 .type {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--color-accent);
-  letter-spacing: 0.04em;
+  background: var(--color-accent-soft);
+  padding: 2px 8px;
+  border-radius: 6px;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
 }
 .ref {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--color-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .text {
   font-size: 14.5px;
-  line-height: 1.7;
+  line-height: 1.75;
   color: var(--color-text);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .code {
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 10px;
   padding: 10px 12px;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.65;
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -440,9 +445,9 @@ function resolutionText(v: any): string {
 .kv {
   display: grid;
   grid-template-columns: 88px 1fr;
-  gap: 6px 10px;
+  gap: 7px 10px;
   margin: 10px 0;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 .kv dt {
   color: var(--color-muted);
@@ -453,14 +458,16 @@ function resolutionText(v: any): string {
   word-break: break-word;
 }
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
 }
 .tablewrap {
   overflow-x: auto;
   margin: 8px 0;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 10px;
+  background: var(--color-panel);
 }
 table {
   width: 100%;
@@ -469,7 +476,7 @@ table {
 }
 th,
 td {
-  padding: 6px 10px;
+  padding: 7px 10px;
   text-align: left;
   border-bottom: 1px solid var(--color-line);
   white-space: nowrap;
@@ -477,7 +484,7 @@ td {
 th {
   color: var(--color-muted);
   font-weight: 600;
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
 }
 td {
   color: var(--color-text);
@@ -487,7 +494,7 @@ tr:last-child td {
 }
 .link {
   color: var(--color-accent);
-  font-size: 14px;
+  font-size: 13.5px;
   text-decoration: none;
 }
 .link:hover {
@@ -501,54 +508,58 @@ tr:last-child td {
 }
 .sub {
   color: var(--color-muted);
-  font-size: 13px;
+  font-size: 13.5px;
 }
 .pill {
   display: inline-block;
-  font-size: 12.5px;
-  line-height: 1.6;
-  border-radius: 4px;
-  padding: 0 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  border-radius: 6px;
+  padding: 1px 8px;
+  border: 1px solid transparent;
 }
 .pill.ok {
-  color: #15803d;
-  background: rgba(22, 163, 74, 0.10);
+  color: var(--color-ok);
+  background: var(--color-ok-soft);
+  border-color: rgba(21, 128, 61, 0.2);
 }
 .pill.bad {
-  color: #be123c;
-  background: rgba(225, 29, 72, 0.12);
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
+  border-color: rgba(190, 18, 60, 0.22);
   font-weight: 600;
 }
 .pill.warn {
-  color: #b45309;
-  background: rgba(217, 119, 6, 0.12);
+  color: var(--color-warn);
+  background: var(--color-warn-soft);
+  border-color: rgba(180, 83, 9, 0.22);
 }
 .refs,
 .issues {
   margin: 10px 0;
 }
-/* 引用区小标题与其它页统一：蓝色、15px、600（原来是 12.5px 灰字） */
 .refs-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--color-accent);
-  margin-bottom: 5px;
+  color: var(--color-text);
+  margin-bottom: 6px;
 }
 .ref {
   display: flex;
   align-items: baseline;
   gap: 7px;
-  padding: 5px 0;
+  padding: 6px 0;
   border-top: 1px solid var(--color-line);
-  font-size: 13px;
+  font-size: 13.5px;
 }
 .ref-role {
   flex-shrink: 0;
   color: var(--color-body);
-  background: var(--color-ink);
-  border-radius: 4px;
-  padding: 0 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-line);
+  border-radius: 5px;
+  padding: 0 6px;
+  font-family: var(--font-mono);
   font-size: 12.5px;
 }
 .ref-text {
@@ -561,7 +572,7 @@ tr:last-child td {
   flex-shrink: 0;
   font-weight: 600;
   color: var(--color-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: 12.5px;
 }
 .ref-page {

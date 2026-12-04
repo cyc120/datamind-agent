@@ -28,13 +28,26 @@ from .cad_store import ROOT,fail
 UPLOAD_SLOTS=asyncio.Semaphore(4)
 #: Legacy `/v1/files/uploads` bounds; frozen by tests/test_file_uploads.py.
 LIMITS={'.dxf':2*1024*1024,'.json':1024*1024}
-#: `/v1/uploads` bounds (frozen interface): the same suffixes, larger ceilings.
+#: `/v1/uploads` bounds (frozen interface): the same suffixes, larger ceilings. The image
+#: ceilings were added with the image parser plugin: 16 MiB covers an A4 300 dpi PNG/JPEG
+#: scan, while TIFF stays at 32 MiB because an uncompressed scan legitimately exceeds it.
+#: `ingestion.ocr.MAX_IMAGE_PIXELS` bounds the *decoded* size, which a byte ceiling alone
+#: cannot (a 16 MiB PNG may expand past 100 megapixels).
 UPLOAD_LIMITS={'.dxf':8*1024*1024,'.json':1024*1024,'.docx':16*1024*1024,
-               '.pptx':16*1024*1024,'.xlsx':16*1024*1024,'.pdf':32*1024*1024}
-#: suffix -> (directory under data/, legacy job kind). Office and PDF share one root.
+               '.pptx':16*1024*1024,'.xlsx':16*1024*1024,'.pdf':32*1024*1024,
+               '.png':16*1024*1024,'.jpg':16*1024*1024,'.jpeg':16*1024*1024,
+               '.tif':32*1024*1024,'.tiff':32*1024*1024,'.bmp':16*1024*1024,
+               '.webp':16*1024*1024,'.gif':16*1024*1024}
+#: suffix -> (directory under data/, legacy job kind). Office and PDF share one root; the
+#: image suffixes staged with the image parser plugin share that root as well, and keep the
+#: `document` kind every non-CAD/non-measurement upload already carries.
 DIRECTORIES={'.dxf':('cad_demo','drawing'),'.json':('dimension_demo','measurement'),
              '.docx':('uploads','document'),'.pptx':('uploads','document'),
-             '.xlsx':('uploads','document'),'.pdf':('uploads','document')}
+             '.xlsx':('uploads','document'),'.pdf':('uploads','document'),
+             '.png':('uploads','document'),'.jpg':('uploads','document'),
+             '.jpeg':('uploads','document'),'.tif':('uploads','document'),
+             '.tiff':('uploads','document'),'.bmp':('uploads','document'),
+             '.webp':('uploads','document'),'.gif':('uploads','document')}
 
 
 def staged_name_valid(filename):

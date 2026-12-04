@@ -153,10 +153,11 @@ function testFailure(): string {
 /* 类名统一 mpp- 前缀，避开 Tailwind v4 @layer utilities 的同名工具类。 */
 .mpp {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px 16px;
-  margin-top: 14px;
+  padding: 16px 18px 18px;
+  margin-top: 0;
+  box-shadow: var(--shadow-card);
 }
 .mpp-head {
   display: flex;
@@ -164,45 +165,50 @@ function testFailure(): string {
   justify-content: space-between;
   gap: 8px;
 }
-/* 面板标题与小标题统一为 15px / 600 / 蓝 —— 用户指出两者字号与字重不一致
-   （标题 15px 常规、小标题 13.5px 加粗，放一起像两种字体）。 */
 .mpp-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .mpp-h3 {
-  margin: 12px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .mpp-stamp {
-  font-size: 12.5px;
-  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  color: var(--color-muted);
   font-variant-numeric: tabular-nums;
 }
 .mpp-hint {
   margin: 6px 0 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.65;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .mpp-state {
   margin: 8px 0 0;
   font-size: 13.5px;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .mpp-bad {
   margin: 8px 0 0;
   font-size: 13.5px;
-  color: #e11d48;
+  color: var(--color-danger);
   line-height: 1.6;
 }
 .mpp-target {
   margin: 8px 0 0;
-  font-size: 13px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 .mpp-box {
@@ -220,7 +226,7 @@ function testFailure(): string {
   background: rgba(225, 29, 72, 0.05);
 }
 .mpp-box strong {
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--color-text);
 }
 .mpp-line {
@@ -245,11 +251,11 @@ function testFailure(): string {
 }
 .mpp-chip {
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--color-line);
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   color: var(--color-body);
   cursor: pointer;
   max-width: 100%;
@@ -262,10 +268,11 @@ function testFailure(): string {
   color: var(--color-accent);
 }
 code {
-  font-size: 13px;
-  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  padding: 1px 6px;
   border-radius: 5px;
-  background: var(--color-ink);
+  background: var(--color-surface-sunken);
   color: var(--color-text);
 }
 </style>

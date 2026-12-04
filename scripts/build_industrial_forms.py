@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 AUTHOR=ROOT/'data/evaluation/industrial_forms_authoring_v1.json'
-SOURCE=ROOT/'output/pdf/industrial_forms_holdout_v1.pdf'
+SOURCE=ROOT/'data/industrial_demo/industrial_forms_holdout_v1.pdf'
 SUITE=ROOT/'data/evaluation/industrial_forms_holdout_v1.json'
 CODE=['ingestion/industrial_facts.py','ingestion/ingest.py','ingestion/ocr.py','ingestion/tables.py']
 

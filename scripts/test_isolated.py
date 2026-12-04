@@ -9,6 +9,9 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import os
+import tempfile
+from unittest.mock import patch
 import runpy
 import subprocess
 import sys
@@ -31,8 +34,18 @@ def _git_commit() -> str | None:
 
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--pattern',default='test_*.py')
+    ap=argparse.ArgumentParser();ap.add_argument('--pattern',default=None)
     ap.add_argument('--container',default='datamind-postgres');args=ap.parse_args()
+    with tempfile.TemporaryDirectory(prefix='datamind-pages-') as directory, patch.dict(
+            os.environ, DATAMIND_PAGE_IMAGE_ROOT=directory):
+        return run(args)
+
+
+def run(args):
+    from scripts.regression_records import record_run
+    from datamind.page_images import page_image_root
+    commit = _git_commit()
+    dirty = bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT)) if commit else None
     database='datamind_test_'+uuid.uuid4().hex[:12]
     original_connect=psycopg2.connect
     docker=['docker','exec',args.container]
@@ -95,8 +108,12 @@ def main():
             cur.execute("SELECT document_id,object_uri FROM document_assets WHERE file_type='pdf'")
             pdf_sources=cur.fetchall()
         import pymupdf
+        image_root = page_image_root()
         for document_id,uri in pdf_sources:
-            directory=ROOT/'data/object_store/page_images'/document_id;directory.mkdir(parents=True,exist_ok=True)
+            directory = image_root / document_id
+            if directory.resolve().parent != image_root:
+                raise ValueError('Invalid document ID in page image path')
+            directory.mkdir(parents=True,exist_ok=True)
             with pymupdf.open(uri) as pdf:
                 for i,page in enumerate(pdf):
                     (directory/f'page_{i+1:03d}.png').write_bytes(page.get_pixmap(dpi=110).tobytes('png'))
@@ -109,31 +126,22 @@ def main():
         else:
             onnxruntime.disable_telemetry_events()
         runpy.run_path(str(ROOT/'db/seed_industrial.py'),run_name='__main__')
-        suite=unittest.defaultTestLoader.discover(str(ROOT/'tests'),pattern=args.pattern)
+        pattern = args.pattern if args.pattern is not None else 'test_*.py'
+        suite = unittest.defaultTestLoader.discover(str(ROOT/'tests'), pattern=pattern)
         result=unittest.TextTestRunner(verbosity=2).run(suite)
         summary=dict(tests=result.testsRun,failures=len(result.failures),errors=len(result.errors),
                      metadata_isolated=True,model_settings_copied=False,
                      private_pdf_snapshot_rows_copied=False,private_pdf_knowledge_rows_copied=False,
                      source_database_modified=False)
-        # Record the run so the "current" numbers in PROGRESS.md / README.md can reference one
-        # source instead of being hand-edited (that drift was reported three times). The file is
-        # committed on purpose: it is the evidence of the last verified run, and
-        # `tests/test_status_docs_sync.py` fails when the documents disagree with it.
-        # Which tests failed, not just how many: `status_sync.py` distinguishes "the only red
-        # tests are the status-drift ones" (publishing the numbers *is* the repair) from a real
-        # regression (never publish). Without this the mechanism deadlocks: stale docs make the
-        # drift test fail, and a red run would then refuse to publish the numbers that fix it.
-        summary.update(commit=_git_commit(), ran_at=datetime.now(timezone.utc).isoformat(),
-                       failed_tests=sorted(test.id() for test, _ in
-                                           list(result.failures) + list(result.errors)))
-        # `reports/` is entirely ignored as a run-artifact directory (it may not exist in a
-        # fresh checkout or after `git clean`); create it instead of losing a finished run's
-        # numbers to a FileNotFoundError.
-        (ROOT/'reports').mkdir(parents=True, exist_ok=True)
-        (ROOT/'reports/latest_regression.json').write_text(
-            json.dumps(summary,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+        summary.update(commit=commit, dirty=dirty, ran_at=datetime.now(timezone.utc).isoformat(),
+                       scope='full' if args.pattern is None else 'filtered',
+                       pattern=pattern,
+                       skipped=len(result.skipped), successful=bool(result.testsRun and result.wasSuccessful()),
+                       unexpected_successes=len(result.unexpectedSuccesses),
+                       failed_tests=sorted(test.id() for test, _ in result.failures + result.errors))
+        record_run(ROOT/'reports', summary)
         print(json.dumps(summary))
-        return 0 if result.wasSuccessful() else 1
+        return 0 if summary["successful"] else 1
     finally:
         psycopg2.connect=original_connect
         subprocess.run(docker+['dropdb','-U','postgres','--force',database],check=True,capture_output=True)

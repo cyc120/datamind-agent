@@ -183,6 +183,16 @@ const CODE_TEXT: Record<string, string> = {
     '请求未通过服务端校验（FastAPI 422，没有 error_code）：字段缺失或格式不符，请检查后重试。',
 }
 
+/** 已知码 → 一句准话（条目里已带码）；**未知码返回空串**，由调用方决定怎么显示原始值。
+ *
+ *  与 `uploadHonesty.errorTextForCode` 同形：两张表各自归各自的界面所有（这里管复核/文档选择，
+ *  那边管上传/权限），跨界面需要「按码取解释」时只查询、**不重抄**一份解释。 */
+export function fieldErrorTextForCode(code?: string | null): string {
+  const key = typeof code === 'string' ? code : ''
+  if (!key || !CODE_TEXT[key]) return ''
+  return CODE_TEXT[key]
+}
+
 /**
  * 把任意异常翻成一个可显示的中文 + 是否属于「版本/状态已变」。
  * 只认 client.ts 放进 Error.errorCode 的码；认不出就回落原始 message，绝不吞掉。

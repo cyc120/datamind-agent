@@ -20,9 +20,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from psycopg2.extras import RealDictCursor
 
-from .agent import DataMindAgent, _read_dsn, _write_dsn
+from .agent import DATABASE_SOURCES, DataMindAgent, _read_dsn, _write_dsn
+from datamind.page_images import page_image_root
+
+from .catalog import Catalog
 from .clarification import clarification_contract_for_answer
 from .knowledge import COLLECTIONS, ROOT
+from .lineage import LineageError, column_lineage
 from .pdf_publications import RegistrationRequest as PdfSnapshotRegistrationRequest
 from .pdf_index import PublicationRequest as PdfKnowledgePublicationRequest
 from .pdf_search import SearchRequest as PdfKnowledgeSearchRequest
@@ -33,7 +37,9 @@ from .settings_store import (DEFAULT_BASE_URL, DEFAULT_MODEL, PROFILE_FIELDS, PR
                              list_profiles, load_model_config, normalize_base_url,
                              public_model_config, public_profile, public_profiles, redact_profile,
                              resolve_profile_values, save_model_config, save_profile)
+from .sql_canonical import CanonicalizationError, canonicalize_sql, fingerprint
 from .sql_engine import normalize_history
+from .sql_guard import PolicyError, guard_sql
 from .visibility import (collection_is_publishable, has_public_acl, is_published,
                          public_reviewed_sql, published_document_sql)
 
@@ -400,14 +406,8 @@ async def identity_permissions(request: Request, call_next):
     return response
 
 
-def _pdf_snapshot_recheck(request):
-    # File verification can outlive the middleware's initial identity check.
-    from .auth import current
-    current(request,_write_dsn(),required=True,permission='admin',provision_demo=False)
-
-
 def _admin_recheck(request):
-    # Long-running work can outlive the middleware's initial identity check.
+    # Long-running work or file verification can outlive the middleware's initial identity check.
     from .auth import current
     current(request,_write_dsn(),required=True,permission='admin',provision_demo=False)
 
@@ -416,7 +416,7 @@ def _admin_recheck(request):
 def pdf_snapshot_register(payload: PdfSnapshotRegistrationRequest,request: Request):
     from .pdf_publications import register
     version=jsonable_encoder(register(payload.model_dump(),_write_dsn(),request.state.identity))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return {'version':version,
             'semantics':'Registered parsing snapshot; not indexed, knowledge-visible, or source-authority approval'}
 
@@ -425,7 +425,7 @@ def pdf_snapshot_register(payload: PdfSnapshotRegistrationRequest,request: Reque
 def pdf_snapshots(request: Request,limit: int=Query(default=20,ge=1,le=50),offset: int=Query(default=0,ge=0,le=10000)):
     from .pdf_publications import list_assets
     result=jsonable_encoder(list_assets(_write_dsn(),limit=limit,offset=offset))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -434,7 +434,7 @@ def pdf_snapshot_versions(document_id: str,request: Request,limit: int=Query(def
                           offset: int=Query(default=0,ge=0,le=10000)):
     from .pdf_publications import history
     result=jsonable_encoder(history(document_id,_write_dsn(),limit=limit,offset=offset))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -442,7 +442,7 @@ def pdf_snapshot_versions(document_id: str,request: Request,limit: int=Query(def
 def pdf_snapshot_detail(document_id: str,request: Request,version: int | None=Query(default=None,ge=1)):
     from .pdf_publications import read_version,public_version
     version_record=jsonable_encoder(public_version(read_version(document_id,_write_dsn(),version)))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return {'version':version_record}
 
 
@@ -460,7 +460,7 @@ def pdf_snapshot_file(document_id: str,request: Request,version: int=Query(ge=1)
     from .pdf_publications import read_artifact
     row=_pdf_snapshot_selected(document_id,version,expected_manifest_sha256)
     data=read_artifact(row,'source')
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return Response(data,media_type='application/pdf',
                     headers={'Content-Disposition':f'attachment; filename="document-v{row["document_version"]}.pdf"',
                              'X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'"})
@@ -472,7 +472,7 @@ def pdf_snapshot_page(document_id: str,page_no: int,request: Request,version: in
     from .pdf_publications import read_artifact
     row=_pdf_snapshot_selected(document_id,version,expected_manifest_sha256)
     data=read_artifact(row,'page_image',page_no)
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return Response(data,media_type='image/png',
                     headers={'X-Content-Type-Options':'nosniff'})
 
@@ -484,7 +484,7 @@ def pdf_snapshot_bundle(document_id: str,request: Request,version: int=Query(ge=
     row=_pdf_snapshot_selected(document_id,version,expected_manifest_sha256)
     result={'version':jsonable_encoder(public_version(row)),
             'bundle':json.loads(read_artifact(row,'bundle'))}
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -492,7 +492,7 @@ def pdf_snapshot_bundle(document_id: str,request: Request,version: int=Query(ge=
 def pdf_knowledge_publish(payload: PdfKnowledgePublicationRequest,request: Request):
     from .pdf_index import submit
     result=jsonable_encoder(submit(payload.model_dump(),_write_dsn(),request.state.identity))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return {'publication':result}
 
 
@@ -501,7 +501,7 @@ def pdf_knowledge_publications(request: Request,limit: int=Query(default=20,ge=1
                                offset: int=Query(default=0,ge=0,le=10000)):
     from .pdf_index import listing
     result=jsonable_encoder(listing(_write_dsn(),limit=limit,offset=offset))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -509,7 +509,7 @@ def pdf_knowledge_publications(request: Request,limit: int=Query(default=20,ge=1
 def pdf_knowledge_publication(publication_id: str,request: Request):
     from .pdf_index import poll
     result=jsonable_encoder(poll(publication_id,_write_dsn()))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return {'publication':result}
 
 
@@ -517,7 +517,7 @@ def pdf_knowledge_publication(publication_id: str,request: Request):
 def pdf_knowledge_retry(publication_id: str,request: Request):
     from .pdf_index import retry
     result=jsonable_encoder(retry(publication_id,_write_dsn(),request.state.identity))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return {'publication':result}
 
 
@@ -528,7 +528,7 @@ def pdf_knowledge_chunks(publication_id: str,request: Request,
     result=jsonable_encoder(read_chunks(publication_id,_write_dsn()))
     if result['publication']['plan_sha256']!=expected_plan_sha256:
         raise HTTPException(409,detail={'error_code':'PDF_INDEX_SELECTION_CHANGED'})
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -536,7 +536,7 @@ def pdf_knowledge_chunks(publication_id: str,request: Request,
 def pdf_knowledge_current(document_id: str,request: Request):
     from .pdf_index import current
     result=jsonable_encoder(current(document_id,_write_dsn()))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return {'publication':result}
 
 
@@ -544,7 +544,7 @@ def pdf_knowledge_current(document_id: str,request: Request):
 def pdf_knowledge_search(payload: PdfKnowledgeSearchRequest, request: Request):
     from .pdf_search import search
     result = jsonable_encoder(search(payload.model_dump(), _write_dsn()))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -552,7 +552,7 @@ def pdf_knowledge_search(payload: PdfKnowledgeSearchRequest, request: Request):
 def pdf_knowledge_answer(payload: PdfKnowledgeSearchRequest, request: Request):
     from .pdf_answer import answer
     result = jsonable_encoder(answer(payload.model_dump(), _write_dsn()))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -568,7 +568,7 @@ def vcar_plan_execute(payload: dict, request: Request):
 def pdf_knowledge_repair(publication_id: str, request: Request):
     from .pdf_maintenance import repair_publication
     result = jsonable_encoder(repair_publication(publication_id, _write_dsn()))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -576,7 +576,7 @@ def pdf_knowledge_repair(publication_id: str, request: Request):
 def pdf_knowledge_orphans(request: Request):
     from .pdf_maintenance import orphan_scan
     result = jsonable_encoder(orphan_scan(_write_dsn()))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -585,7 +585,7 @@ def pdf_knowledge_reclaim(payload: dict, request: Request):
     from .pdf_maintenance import reclaim_orphans, reclaim_payload
     body = reclaim_payload(payload)
     result = jsonable_encoder(reclaim_orphans(body['collection'], _write_dsn(), confirm=body['confirm']))
-    _pdf_snapshot_recheck(request)
+    _admin_recheck(request)
     return result
 
 
@@ -1237,6 +1237,77 @@ def diagnostic_sql():
         agent.close()
 
 
+class SqlAnalyzeRequest(BaseModel):
+    """只读 SQL 分析的入参。`sql` 上限与 Guard/规范化层一致（20,000 字符）。"""
+
+    sql: str = Field(min_length=1, max_length=20_000)
+    source_id: str | None = None
+
+
+@app.post("/v1/sql/analyze")
+def sql_analyze(payload: SqlAnalyzeRequest):
+    """只读 SQL 分析：Guard → 规范化 → 列级血缘，**不执行任何查询、不返回任何数据行**。
+
+    这是 P0-1/P0-3 唯一对外出口（见 `docs/QUERY_GOVERNANCE_PLAN.md` P0-1/P0-3 落点）。
+    与 `/v1/diagnostics/sql` 的区别：那条是**固定自检**，只跑内置语句；本接口接收调用方
+    的 SQL，但只做静态分析——不建到业务库的连接，也不取任何行。
+
+    失败语义：Guard 拒绝**也是 200**，`guard.allowed=false` + 稳定 `reason`；
+    因为"分析成功、结论是该语句不可执行"与"分析本身失败"是两件事。
+    授权面按仓库既有约定：不在 `PUBLIC_PATHS`/`PUBLIC_READ_PREFIXES` 里，
+    因此默认拒绝（必须有身份），POST 另加 CSRF + 同源检查。
+    """
+    source = payload.source_id or "demo_retail"
+    if source not in DATABASE_SOURCES:
+        raise HTTPException(400, detail={"error_code": "UNKNOWN_SOURCE"})
+    catalog = Catalog(_read_dsn(), source)
+    analysis = {
+        "source_id": source,
+        "catalog_version": catalog.version,
+        "executed": False,
+        "guard": {"allowed": False, "reason": None},
+        "canonical": None,
+        "lineage": None,
+        "notes": ["本接口只做静态分析：不执行查询、不返回数据行、不写任何表。"],
+    }
+    try:
+        checked = guard_sql(payload.sql, catalog)
+    except PolicyError as exc:
+        # 分析本身是成功的：结论是"这条语句被 Guard 拒绝"。
+        analysis["guard"] = {"allowed": False, "reason": exc.reason}
+        return jsonable_encoder(analysis)
+    analysis["guard"] = {"allowed": True, "reason": None, "guarded_sql": checked.sql,
+                         "tables": list(checked.tables), "param_count": len(checked.params)}
+    try:
+        canonical = canonicalize_sql(payload.sql, catalog)
+    except CanonicalizationError as exc:
+        analysis["canonical"] = {"error_code": exc.reason}
+    else:
+        analysis["canonical"] = {
+            "sql": canonical.sql,
+            "digest": canonical.digest,
+            "fingerprint": fingerprint(canonical, str(catalog.version)),
+            "warnings": list(canonical.warnings),
+            "tables": list(canonical.tables),
+        }
+    try:
+        lineage = column_lineage(payload.sql, catalog)
+    except LineageError as exc:
+        analysis["lineage"] = {"error_code": exc.reason}
+    else:
+        analysis["lineage"] = {
+            "columns": {output: [{"kind": source_.kind, "table": source_.table,
+                                  "column": source_.column} for source_ in sources]
+                        for output, sources in lineage.columns.items()},
+            "contradictions": list(lineage.contradictions),
+            "unknowns": list(lineage.unknowns),
+            "statement_unresolved": lineage.statement_unresolved,
+            "engine": lineage.engine,
+            "limitation": "静态推导，不等于运行时数据流；unknown 是如实未知，不是近似结果。",
+        }
+    return jsonable_encoder(analysis)
+
+
 @app.post("/v1/chat/stream")
 def chat_stream(request: ChatRequest):
     # Same validation and same agent keyword set as `/v1/chat`; the terminal `answer.completed`
@@ -1631,7 +1702,7 @@ def document_page(document_id: str,page_no: int,expected_version: int | None=Que
     if document["file_type"] != "pdf" or not 1 <= page_no <= (document["page_count"] or 0):
         raise HTTPException(404, detail={"error_code": "SOURCE_PAGE_UNAVAILABLE"})
     _source_path(document)
-    image_root = ROOT / "data/object_store/page_images"
+    image_root = page_image_root()
     path = (image_root / document_id / f"page_{page_no:03d}.png").resolve()
     if not path.is_relative_to(image_root) or not path.is_file():
         raise HTTPException(404, detail={"error_code": "SOURCE_PAGE_UNAVAILABLE"})
@@ -1749,7 +1820,7 @@ def wiki_space_graph(space_id: str,request: Request,layer: str | None=Query(defa
                      q: str | None=Query(default=None),type: list[str] | None=Query(default=None),
                      status: list[str] | None=Query(default=None),
                      category: str | None=Query(default=None),limit: int=Query(default=50,ge=1,le=50),
-                     cursor: str | None=Query(default=None)):
+                     cursor: str | None=Query(default=None),restore_pages: int | None=Query(default=None,ge=1)):
     """#2 当前授权范围图（契约 §5.2；每批固定 50 节点，累计上限由服务层给 `limit_reached`）。
 
     请求别人的 `space_id` → 404 `WIKI_SPACE_NOT_FOUND`（`entry_catalogue` 同一个授权投影）。
@@ -1757,7 +1828,7 @@ def wiki_space_graph(space_id: str,request: Request,layer: str | None=Query(defa
     from .wiki_query import space_graph
     return jsonable_encoder(space_graph(space_id,_write_dsn(),request.state.identity,layer=layer,q=q,
                                         entry_type=type,status=status,category=category,
-                                        limit=limit,cursor=cursor))
+                                        limit=limit,cursor=cursor,restore_pages=restore_pages))
 
 
 @app.get('/v1/wiki/entries/{entry_id}')

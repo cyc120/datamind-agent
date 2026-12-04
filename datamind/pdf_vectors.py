@@ -26,6 +26,8 @@ import warnings
 from fastapi import HTTPException
 
 from ingestion import pdf_prepare as prepared
+from datamind.cache_paths import model_dir
+
 from . import pdf_publications as snapshots
 
 
@@ -186,7 +188,7 @@ def _model_hashes(root, directory):
 
 
 def _production_embedding(texts):
-    root, directory = _model_directory(os.environ.get('DATAMIND_PDF_EMBED_CACHE', ROOT / '.cache/fastembed'))
+    root, directory = _model_directory(os.environ.get('DATAMIND_PDF_EMBED_CACHE', model_dir('fastembed')))
     hashes = _model_hashes(root, directory)
     try:
         import onnxruntime

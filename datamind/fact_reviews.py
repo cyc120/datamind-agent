@@ -6,6 +6,7 @@ import psycopg2
 from psycopg2.extras import Json,RealDictCursor
 from fastapi import HTTPException
 from ingestion.facts import payload_hash
+from .visibility import is_published
 
 
 def history(document_id,fact_id,dsn):
@@ -28,7 +29,7 @@ def record(document,fact,source,request,dsn,*,identity):
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",('fact-review:'+document['document_id']+':'+fact['fact_id'],))
         cur.execute('SELECT * FROM document_assets WHERE document_id=%s FOR UPDATE',(document['document_id'],))
         current=cur.fetchone()
-        if not current or current['status']!='indexed' or 'public' not in current['acl'] or current['needs_review']:reject('DOCUMENT_NOT_FOUND',404)
+        if not is_published(current):reject('DOCUMENT_NOT_FOUND',404)
         if any(current[k]!=document[k] for k in ('doc_version','sha256','parser_version','object_uri')):reject('SOURCE_VERSION_MISMATCH')
         if hashlib.sha256(source.read_bytes()).hexdigest()!=document['sha256']:reject('SOURCE_VERSION_MISMATCH')
         expected={'document_version':document['doc_version'],'source_sha256':document['sha256'],

@@ -9,7 +9,6 @@ import {
   DEFAULT_FORCE_PARAMS,
   ENTRY_TYPE_OPTIONS,
   FORCE_PARAM_BOUNDS,
-  LAYER_OPTIONS,
   PUBLICATION_STATUS_OPTIONS,
   clampDotScale,
   clampForceParams,
@@ -21,7 +20,6 @@ import type {
   WikiAppearanceState,
   WikiColorState,
   WikiFilterState,
-  WikiLayer,
 } from './forceLayout'
 
 /* ============================================================================
@@ -65,11 +63,6 @@ function patchFilters(patch: Partial<WikiFilterState>): void {
 /* v-model 的落点：每项一个带 setter 的 computed，赋值时走 patchFilters。
    模板里仍然是原生 `v-model`（保留 IME 组词、光标与 composition 处理），
    只是写回方式从"改属性"换成了"整体替换"。 */
-const layerModel = computed({
-  get: () => filters.value.layer,
-  // 原生 <select> 交回来的是 string；合法值只有 LAYER_OPTIONS 里那三个（选项就这三个）。
-  set: (value: string) => patchFilters({ layer: value as WikiLayer }),
-})
 const typeModel = computed({
   get: () => filters.value.type,
   set: (value: string) => patchFilters({ type: value }),
@@ -82,15 +75,8 @@ const statusModel = computed({
   get: () => filters.value.status,
   set: (value: string) => patchFilters({ status: value }),
 })
-const qModel = computed({
-  get: () => filters.value.q,
-  set: (value: string) => patchFilters({ q: value }),
-})
-
-const props = withDefaults(
+withDefaults(
   defineProps<{
-    /** 服务端返回的图层（用于显示"服务端实际返回的图层"，与选择不一致时给出提示） */
-    activeLayer?: string
     /** 已达到 100 节点 / 300 关系上限时为 true：此时提示"缩小范围"而不是"继续加载" */
     limitReached?: boolean
     /** 正在加载：禁用"重新排布"以免并发重排 */
@@ -103,7 +89,6 @@ const props = withDefaults(
     systemReducedMotion?: boolean
   }>(),
   {
-    activeLayer: 'entries',
     limitReached: false,
     busy: false,
     legend: () => [],
@@ -135,16 +120,9 @@ function toggleGroup(key: string, event: Event): void {
   openGroups.value = { ...openGroups.value, [key]: !!target?.open }
 }
 
-const layerMismatch = computed(
-  () => !!props.activeLayer && props.activeLayer !== filters.value.layer,
-)
-
 /** 各组标题上的小徽标：收起时也要看得出"这一组里有非默认设置"。 */
 const filterSummary = computed(() => {
   const parts: string[] = []
-  if (filters.value.layer !== DEFAULT_FILTERS.layer) {
-    parts.push(LAYER_OPTIONS.find((o) => o.value === filters.value.layer)?.label ?? filters.value.layer)
-  }
   if (filters.value.type) {
     parts.push(ENTRY_TYPE_OPTIONS.find((o) => o.value === filters.value.type)?.label ?? filters.value.type)
   }
@@ -155,7 +133,6 @@ const filterSummary = computed(() => {
     )
   }
   if (filters.value.category.trim()) parts.push(`分类「${filters.value.category.trim()}」`)
-  if (filters.value.q.trim()) parts.push(`关键词「${filters.value.q.trim()}」`)
   return parts.join(' · ')
 })
 
@@ -288,10 +265,7 @@ const FORCE_ROWS: Array<{
 
 <template>
   <div class="wg-panel" role="group" aria-label="图谱设置">
-    <p class="wg-panel-head">
-      图谱设置
-      <span class="wg-panel-head-note">四组，均可折叠</span>
-    </p>
+    <p class="wg-panel-head">图谱设置</p>
 
     <!-- 中间是可滚动的四组；页脚固定，主操作永远在看得见的地方。
          WHY：1440×900 下画布只有 576px 高、面板 552px，而四组标题 + 「筛选」正文本身
@@ -306,89 +280,41 @@ const FORCE_ROWS: Array<{
         <span v-else class="wg-summary-note wg-muted">未筛选</span>
       </summary>
       <div class="wg-body">
-        <ul class="wg-note-list">
-          <li>筛选<strong>只在当前授权范围内</strong>生效：它会让服务端重新取数，不是把已有权限的对象藏起来。</li>
-          <li>所以「筛掉」不等于「不存在」：每次取数服务端都会回报本次实际考虑与可见的对象数。</li>
-        </ul>
 
-        <label class="wg-field wg-field-inline">
-          <span class="wg-label">图层</span>
-          <select v-model="layerModel" class="wg-control">
-            <option v-for="option in LAYER_OPTIONS" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-        <p v-if="layerMismatch" class="wg-warn">
-          当前显示的是服务端返回的「{{ activeLayer }}」图层，与你选的不一致，正在重新取数。
-        </p>
-        <p v-if="filters.layer !== 'entries'" class="wg-note">
-          关键词、词条类型、分类、知识状态<strong>只对「词条关系」图层有意义</strong>。
-          换到另外两层时这些条件不会发给服务端（服务端拒绝静默忽略这类筛选，传了会报错），
-          所以它们在这一层是禁用的。
-        </p>
+        <p v-if="filters.layer !== 'entries'" class="wg-note">在词条图层可筛选词条类型、分类和发布状态。</p>
 
-        <label class="wg-field wg-field-inline">
-          <span class="wg-label">词条类型</span>
-          <select v-model="typeModel" class="wg-control" :disabled="filters.layer !== 'entries'">
-            <option value="">不限</option>
-            <option v-for="option in ENTRY_TYPE_OPTIONS" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
+        <template v-if="filters.layer === 'entries'">
+          <label class="wg-field wg-field-inline">
+            <span class="wg-label">词条类型</span>
+            <select v-model="typeModel" class="wg-control">
+              <option value="">不限</option>
+              <option v-for="option in ENTRY_TYPE_OPTIONS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
 
-        <label class="wg-field wg-field-inline">
-          <span class="wg-label">分类</span>
-          <input
-            v-model="categoryModel"
-            class="wg-control"
-            type="text"
-            maxlength="64"
-            placeholder="例如：工业设备"
-            :disabled="filters.layer !== 'entries'"
-          />
-        </label>
+          <label class="wg-field wg-field-inline">
+            <span class="wg-label">分类</span>
+            <input
+              v-model="categoryModel"
+              class="wg-control"
+              type="text"
+              maxlength="64"
+              placeholder="例如：工业设备"
+            />
+          </label>
 
-        <label class="wg-field wg-field-inline">
-          <span class="wg-label">知识状态</span>
-          <select v-model="statusModel" class="wg-control" :disabled="filters.layer !== 'entries'">
-            <option value="">不限</option>
-            <option v-for="option in PUBLICATION_STATUS_OPTIONS" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-
-        <label class="wg-field wg-field-inline">
-          <span class="wg-label">关键词</span>
-          <input
-            v-model="qModel"
-            class="wg-control"
-            type="search"
-            maxlength="200"
-            placeholder="标题 / 别名 / 分类"
-            :disabled="filters.layer !== 'entries'"
-          />
-        </label>
-
-        <!-- 两组字段的完整口径收进一个折叠块（默认收起）。
-             实测：这两条说明各占 132px（268px 宽时本组正文 647px 的 41%），默认摊开会把
-             下面三组的标题挤出可视区。收起后仍是一行蓝字入口，展开还是原来的
-             「无框说明块 + 蓝点列表」，措辞一个字没删。 -->
-        <details class="wg-more">
-          <summary class="wg-more-summary">口径说明：知识状态与关键词各筛什么</summary>
-          <ul class="wg-note-list">
-            <li>
-              <strong>知识状态</strong>：这里筛的是<strong>发布流程</strong>状态（草稿 / 待复核 / 已发布 / 已归档）。
-              核验状态与来源有效性是另外两套独立状态，不会因为这一项被筛掉或被合并。
-            </li>
-            <li>
-              <strong>关键词</strong>：<strong>只匹配标题、别名与分类</strong>，不搜正文 —— 中文正文的检索方案
-              还没定，服务端会在返回结果里如实声明这次搜索覆盖了哪些字段。
-            </li>
-          </ul>
-        </details>
+          <label class="wg-field wg-field-inline">
+            <span class="wg-label">知识状态</span>
+            <select v-model="statusModel" class="wg-control">
+              <option value="">不限</option>
+              <option v-for="option in PUBLICATION_STATUS_OPTIONS" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </label>
+        </template>
       </div>
     </details>
 
@@ -607,21 +533,15 @@ const FORCE_ROWS: Array<{
       所以下面每个类都把需要的属性写全，不指望继承。 */
 
 .wg-panel {
-  /* 宽度由父组件给（WikiForceGraph 用它把空态文字让开浮层），单独用时回落 300px。
-     300 而不是原来的 268：中文 13.5px 在 268px 里一行只剩 15 个字，
-     说明类句子会被折成 3~4 行；宽 32px 后同样的句子少一行。 */
   width: var(--wg-settings-width, 300px);
-  /* 100% 参照的是父容器（同时给了 top/bottom）的高度，所以面板永远不会高于画布 */
   max-height: 100%;
-  /* 外层不再滚动：头、四组、页脚三段式，只有中间那段滚（.wg-groups）。
-     否则 sticky 页脚会压在正文最后一行上（实测会盖住「口径说明」那一行）。 */
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--color-panel);
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.06);
+  border-radius: 14px;
+  box-shadow: var(--shadow-popover);
   font-size: 13.5px;
   color: var(--color-text);
 }
@@ -656,12 +576,6 @@ const FORCE_ROWS: Array<{
   font-size: 15px;
   font-weight: 600;
   letter-spacing: 0.02em;
-  color: var(--color-accent);
-}
-
-.wg-panel-head-note {
-  font-size: 12.5px;
-  font-weight: 400;
   color: var(--color-text);
 }
 
@@ -693,7 +607,7 @@ const FORCE_ROWS: Array<{
   content: '▸';
   flex: 0 0 auto;
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: 13.5px;
   line-height: 1.6;
 }
 
@@ -707,14 +621,16 @@ const FORCE_ROWS: Array<{
   border-radius: 6px;
 }
 
-.wg-summary-title {
+.wg-summary-title {  display: flex;
+  align-items: center;
+  gap: 8px;
   font-weight: 600;
 }
 
 .wg-summary-note {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -772,12 +688,13 @@ const FORCE_ROWS: Array<{
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--color-body);
 }
 
 .wg-value {
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   color: var(--color-muted);
@@ -786,23 +703,27 @@ const FORCE_ROWS: Array<{
 .wg-control {
   width: 100%;
   box-sizing: border-box;
-  padding: 4px 6px;
-  border: 1px solid var(--color-line);
+  padding: 5px 8px;
+  border: 1px solid var(--color-line-strong);
   border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
   font-size: 13.5px;
   font-family: inherit;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 .wg-control:disabled {
-  background: var(--color-ink);
+  background: var(--color-surface-subtle);
   color: var(--color-muted);
+  box-shadow: none;
 }
 
 .wg-control:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
 .wg-range {
@@ -820,107 +741,19 @@ const FORCE_ROWS: Array<{
 
 .wg-note {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   line-height: 1.55;
   color: var(--color-body);
-}
-
-/* 说明按条列出：每行一条、前面一个蓝点（与 WikiPage 的 .wk-note 同一套写法）。
-   类名前缀 wg- 不会撞 Tailwind 工具类。 */
-.wg-note-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--color-body);
-}
-.wg-note-list > li {
-  position: relative;
-  padding-left: 13px;
-}
-.wg-note-list > li::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 0.62em;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--color-accent);
-}
-.wg-note-list strong {
-  color: var(--color-text);
-}
-
-/* ── 口径说明：字段级长解释的折叠块（原生 <details>，与上面四组同一套约定） ──
-   收起时只占一行；展开后里面的列表仍是「无框说明块 + 蓝点」，与用户认可过的观感一致。
-   标题用主色蓝（不是灰黑）：它是一行可点的入口，不是正文。 */
-.wg-more {
-  border-top: 1px dashed var(--color-line);
-  padding-top: 9px;
-}
-
-.wg-more-summary {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--color-accent);
-}
-
-.wg-more-summary::-webkit-details-marker {
-  display: none;
-}
-
-.wg-more-summary::before {
-  content: '▸';
-  flex: 0 0 auto;
-  color: var(--color-muted);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.wg-more[open] > .wg-more-summary::before {
-  content: '▾';
-}
-
-.wg-more-summary:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
-  border-radius: 6px;
-}
-
-/* 展开后的列表与标题之间留一口气（.wg-note-list 自己 margin:0，这里要更具体的选择器） */
-.wg-more > .wg-note-list {
-  margin-top: 7px;
 }
 
 .wg-hint {
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--color-text);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--color-muted);
 }
 
 .wg-muted {
   color: var(--color-muted);
-}
-
-.wg-warn {
-  margin: 0;
-  padding: 4px 8px;
-  border-radius: 12px;
-  background: rgba(217, 119, 6, 0.1);
-  color: #b45309;
-  font-size: 12.5px;
-  line-height: 1.5;
 }
 
 .wg-actions {
@@ -929,42 +762,48 @@ const FORCE_ROWS: Array<{
   gap: 6px;
 }
 
-/* 按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
+/* 次级动作（清除筛选、恢复默认）用纯白细描边，只有主动作 .wg-btn-primary 使用钴蓝实底 */
 .wg-btn {
-  padding: 4px 12px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--color-accent);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
+  padding: 5px 12px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 8px;
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
+  font-size: 13.5px;
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
 
 .wg-btn:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .wg-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
+  outline: 2px solid var(--color-ring);
   outline-offset: 1px;
 }
 
-/* 禁用态只降透明度、不改文字色：底色已是主色蓝，压成灰字会变成「蓝底灰字」
-   （实测对比度极差）。与「模型接入」页 .mp-btn:disabled 一致。 */
 .wg-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-/* primary 变体现在与基础样式等价（保留类名，避免动模板） */
 .wg-btn-primary {
   border-color: transparent;
   background: var(--color-accent);
   color: #ffffff;
   font-weight: 600;
+}
+
+.wg-btn-primary:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--color-accent-hover);
+  color: #ffffff;
 }
 
 .wg-legend-list {
@@ -980,7 +819,7 @@ const FORCE_ROWS: Array<{
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
 
 .wg-swatch {

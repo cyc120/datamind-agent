@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { EvidenceNode, EvidenceEdge, NodeType } from '../../api/types'
 
 const props = withDefaults(
@@ -9,8 +9,10 @@ const props = withDefaults(
     interactive?: boolean
     width?: number
     height?: number
+    selectedId?: string | null
+    highlightIds?: string[]
   }>(),
-  { interactive: true, width: 660, height: 430 },
+  { interactive: true, width: 660, height: 430, selectedId: null, highlightIds: () => [] },
 )
 
 const emit = defineEmits<{ (e: 'select', node: EvidenceNode | null): void }>()
@@ -37,23 +39,24 @@ const emit = defineEmits<{ (e: 'select', node: EvidenceNode | null): void }>()
  * ========================================================================== */
 
 const TYPE_STYLE: Record<NodeType, { color: string; label: string; icon: string }> = {
-  // 浅色主题：600 级深色，白底上对比度足够；与落地页图例的取值保持一致。
-  Claim: { color: '#d97706', label: '答案主张', icon: '✦' },
-  SQLQuery: { color: '#0284c7', label: 'SQL 查询', icon: '⌗' },
-  SQLRow: { color: '#0891b2', label: '结果行', icon: '▦' },
-  Document: { color: '#7c3aed', label: '文档', icon: '▤' },
-  Chunk: { color: '#4f46e5', label: '检索片段', icon: '¶' },
-  DocumentFact: { color: '#0d9488', label: '字段', icon: '⌗' },
-  VerificationCheck: { color: '#16a34a', label: '核验', icon: '✓' },
-  ConflictRecord: { color: '#e11d48', label: '冲突', icon: '⚡' },
-  AuthorityRule: { color: '#ca8a04', label: '权威规则', icon: '§' },
+  // 纸墨档案 × 精密仪器色阶：在纯白抬升卡片上高对比且克制
+  Claim: { color: '#b45309', label: '答案主张', icon: '✦' },
+  SQLQuery: { color: '#1d4ed8', label: 'SQL 查询', icon: '⌗' },
+  SQLRow: { color: '#0e7490', label: '结果行', icon: '▦' },
+  Document: { color: '#6d28d9', label: '文档', icon: '▤' },
+  Chunk: { color: '#4338ca', label: '检索片段', icon: '¶' },
+  DocumentFact: { color: '#0f766e', label: '字段', icon: '⌗' },
+  VerificationCheck: { color: '#15803d', label: '核验', icon: '✓' },
+  ConflictRecord: { color: '#c2410c', label: '冲突', icon: '⚡' },
+  AuthorityRule: { color: '#a16207', label: '权威规则', icon: '§' },
 }
 
 const EDGE_STYLE: Record<string, { dash: string; color: string }> = {
-  derived_from: { dash: '', color: 'rgba(100,116,139,0.42)' },
-  supports: { dash: '4 3', color: 'rgba(2,132,199,0.50)' },
-  retrieved_from: { dash: '1 5', color: 'rgba(79,70,229,0.48)' },
-  resolved_by: { dash: '2 2', color: 'rgba(202,138,4,0.55)' },
+  derived_from: { dash: '', color: 'rgba(108,104,96,0.44)' },
+  supports: { dash: '4 3', color: 'rgba(21,128,61,0.56)' },
+  conflicts: { dash: '3 2', color: 'rgba(194,65,12,0.74)' },
+  retrieved_from: { dash: '1 5', color: 'rgba(67,56,202,0.48)' },
+  resolved_by: { dash: '2 2', color: 'rgba(161,98,7,0.58)' },
 }
 
 /* ── 字段中文名：与 NodeDetail 的 FIELD_LABEL 取同一套叫法，避免同一字段两处两个名 ── */
@@ -857,8 +860,34 @@ const nodeById = computed(() => {
 /** 点阵节距跟着卡宽走：卡片小的时候点也密一点，视觉密度才稳 */
 const dotGap = computed(() => ((layout.value.placed[0]?.w ?? 200) < 190 ? 14 : 18))
 
-const selectedId = ref<string | null>(null)
+const selectedId = ref<string | null>(props.selectedId ?? null)
 const hoveredId = ref<string | null>(null)
+const highlightSet = computed(() => new Set(props.highlightIds ?? []))
+
+watch(
+  () => props.selectedId,
+  (nextId) => {
+    selectedId.value = nextId ?? null
+    if (nextId && shellEl.value) {
+      const target = shellEl.value.querySelector(`[data-evidence-id="${nextId}"]`) as HTMLElement | null
+      target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  },
+)
+
+function isDimmed(id: string): boolean {
+  if (hoveredId.value) {
+    return hoveredId.value !== id && !isConnected(id)
+  }
+  if (highlightSet.value.size > 0) {
+    if (highlightSet.value.has(id)) return false
+    for (const hid of highlightSet.value) {
+      if (layout.value.near.get(hid)?.has(id)) return false
+    }
+    return true
+  }
+  return false
+}
 
 function styleOf(n: EvidenceNode | undefined) {
   return (n && TYPE_STYLE[n.node_type]) || TYPE_STYLE.Claim
@@ -887,7 +916,7 @@ function cardStyle(p: Placed) {
 }
 function rowsOf(n: EvidenceNode): Row[] {
   const l = layout.value
-  return buildRows(n, l.prof, l.cw2)
+  return buildRows(n, l.prof, l.cw2 ?? 999)
 }
 /** 与 twoLineFor 同源：行高够大**且**卡宽够宽时才切「键一行、值一行」 */
 const twoLineRows = computed(() => twoLineFor(layout.value.prof ?? {}, layout.value.cw2 ?? 999))
@@ -917,11 +946,11 @@ const dotId = `sg-dots-${(sgSeq = (sgSeq + 1) % 1000)}-${Math.random().toString(
 <template>
   <div ref="shellEl" class="sg-shell">
     <div class="sg-canvas" :style="{ width: layout.cw + 'px', height: layout.ch + 'px' }">
-      <!-- 点阵网格：很淡的圆点，铺满整块画布 -->
+      <!-- 点阵网格：清爽冷岩调精密工程点阵 -->
       <svg class="sg-grid" :width="layout.cw" :height="layout.ch" aria-hidden="true">
         <defs>
           <pattern :id="dotId" :width="dotGap" :height="dotGap" patternUnits="userSpaceOnUse">
-            <circle :cx="dotGap * 0.3" :cy="dotGap * 0.3" r="1.3" fill="rgba(15,23,42,0.26)" />
+            <circle :cx="dotGap * 0.3" :cy="dotGap * 0.3" r="1.2" fill="rgba(15,23,42,0.16)" />
           </pattern>
         </defs>
         <rect x="0" y="0" :width="layout.cw" :height="layout.ch" :fill="`url(#${dotId})`" />
@@ -930,7 +959,7 @@ const dotId = `sg-dots-${(sgSeq = (sgSeq + 1) % 1000)}-${Math.random().toString(
       <!-- 连线：三次贝塞尔 + 端点小圆点 -->
       <svg class="sg-line" :width="layout.cw" :height="layout.ch" aria-hidden="true">
         <g v-for="e in layout.edges" :key="e.key">
-          <path :d="e.d" fill="none" :stroke="e.color" :stroke-dasharray="e.dash" stroke-width="1.4" stroke-linecap="round" />
+          <path :d="e.d" fill="none" :stroke="e.color" :stroke-dasharray="e.dash" stroke-width="1.5" stroke-linecap="round" />
           <circle :cx="e.sx" :cy="e.sy" r="2.4" :fill="e.color" />
           <circle :cx="e.tx" :cy="e.ty" r="2.4" :fill="e.color" />
         </g>
@@ -943,7 +972,8 @@ const dotId = `sg-dots-${(sgSeq = (sgSeq + 1) % 1000)}-${Math.random().toString(
         class="sg-card"
         :class="{
           'is-selected': selectedId === p.id,
-          'is-dim': !!hoveredId && hoveredId !== p.id && !isConnected(p.id),
+          'is-highlighted': highlightSet.has(p.id),
+          'is-dim': isDimmed(p.id),
           'is-2line': twoLineRows,
         }"
         :style="cardStyle(p)"
@@ -987,8 +1017,10 @@ const dotId = `sg-dots-${(sgSeq = (sgSeq + 1) % 1000)}-${Math.random().toString(
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
-  border-radius: 12px;
-  background: #ffffff;
+  border-radius: 14px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  box-shadow: var(--shadow-xs);
 }
 .sg-canvas {
   position: relative;
@@ -1030,22 +1062,26 @@ const dotId = `sg-dots-${(sgSeq = (sgSeq + 1) % 1000)}-${Math.random().toString(
   flex-direction: column;
   gap: var(--sg-rowgap);
   padding: var(--sg-pad-y) var(--sg-pad-x);
-  border-radius: 8px;
-  background: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  border-radius: 10px;
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-xs);
   overflow: hidden;
   cursor: pointer;
   animation: sg-card-in 0.34s ease-out backwards;
   transition: box-shadow 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
 }
 .sg-card:hover {
-  border-color: rgba(37, 99, 235, 0.45);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10);
+  border-color: rgba(29, 78, 216, 0.45);
+  box-shadow: var(--shadow-float);
+}
+.sg-card.is-highlighted {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft), var(--shadow-float);
 }
 .sg-card.is-selected {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22), 0 4px 14px rgba(15, 23, 42, 0.10);
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.24), var(--shadow-float);
 }
 .sg-card.is-dim {
   opacity: 0.42;
@@ -1091,7 +1127,8 @@ const dotId = `sg-dots-${(sgSeq = (sgSeq + 1) % 1000)}-${Math.random().toString(
 .sg-ref {
   flex-shrink: 0;
   max-width: 40%;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: var(--sg-fs-ref);
   color: var(--color-muted);
   white-space: nowrap;
@@ -1151,7 +1188,8 @@ const dotId = `sg-dots-${(sgSeq = (sgSeq + 1) % 1000)}-${Math.random().toString(
 /* 值里既有数字/哈希/枚举（等宽更整齐）也有中文正文（等宽会很怪），
    所以只有明确标记为 mono 的行才用等宽字体。 */
 .sg-row dd.is-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 @media (prefers-reduced-motion: reduce) {

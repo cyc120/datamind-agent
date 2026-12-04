@@ -229,7 +229,7 @@ if ((Invoke-Psql 'SELECT count(*) FROM evaluation_cases') -eq '0') {
 
 # ── 3. 向量库、文档摄取与工业底座 ─────────────────────────────────────────────
 if (-not $SqlOnly) {
-    if (-not (Test-Path (Join-Path $Root '.cache/ocr_models/ch_PP-OCRv5_rec_server.onnx'))) {
+    if (-not (Test-Path (Join-Path (& $Python -m datamind.cache_paths ocr_models) 'ch_PP-OCRv5_rec_server.onnx'))) {
         Write-Host '表头模型尚未安装：运行 .venv\Scripts\python.exe scripts\setup_ocr_models.py；缺失表头将保留为解析缺口。'
     }
     $formulaPython = if ($env:DATAMIND_FORMULA_PYTHON) { $env:DATAMIND_FORMULA_PYTHON } else { Join-Path $Root '.venv-formula/Scripts/python.exe' }
@@ -254,30 +254,8 @@ if (-not $SqlOnly) {
 }
 
 # ── 4. 启动 API ───────────────────────────────────────────────────────────────
-function Test-Api {
-    try {
-        $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/health' -TimeoutSec 2
-        return $health.agent -in @('sql-only', 'sql+rag')
-    } catch { return $false }
-}
-
-if (Test-Api) {
-    Write-Host 'DataMind Agent 已运行：http://127.0.0.1:8000/（代码更新后请重启原服务进程）'
-    if ($script:ShareUrls.Count) {
-        Write-Host '分享地址（需要重启服务才会按新绑定生效）：'
-        $script:ShareUrls | ForEach-Object { Write-Host "  $_" }
-    }
-    exit 0
-}
-
-Write-Host "启动 DataMind Agent：http://127.0.0.1:8000/  (绑定 $BindAddress)"
-if ($script:ShareUrls.Count) {
-    Write-Host '可分享给他人访问的地址：'
-    $script:ShareUrls | ForEach-Object { Write-Host "  $_" }
-    Write-Host '提示：Windows 防火墙可能拦截入站 8000；首次访问若超时，请在防火墙允许 python。'
-}
-if ($Background) {
-    Invoke-Python scripts/start_api_background.py --host $BindAddress
-} else {
-    Invoke-Python -m uvicorn datamind.api:app --host $BindAddress --port 8000
-}
+$launcher = @('scripts/start_api_background.py', '--host', $BindAddress)
+if (-not $Background) { $launcher += '--foreground' }
+if ($SqlOnly) { $launcher += '--no-upload-worker' }
+$script:ShareUrls | ForEach-Object { Write-Host "分享地址 $_" }
+Invoke-Python @launcher

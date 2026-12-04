@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import SideNav from '../components/SideNav.vue'
 import FilesUploadPanel from '../components/files/FilesUploadPanel.vue'
+import FilesSummaryStrip from '../components/files/FilesSummaryStrip.vue'
 import FilesUploadRow from '../components/files/FilesUploadRow.vue'
 import { approveUpload, getUpload, listUploads, uploadFile } from '../api/client'
 import type {
@@ -25,11 +26,14 @@ import {
   buildFilesRow,
   errorTextFrom,
   formatWhen,
+  indexWatchNotice,
   isTerminal,
+  nextIndexWatch,
   precheckFile,
   statusLabel,
   type FilesApproveNotice,
   type FilesRowVM,
+  type IndexWatchState,
 } from '../components/files/uploadHonesty'
 
 /**
@@ -47,7 +51,7 @@ import {
  *      create/list/detail 三个路由都不会解析任何东西 —— GET 是纯读。所以
  *      `status=queued` 且 `worker.alive=false` 时必须说「后台处理器未运行」，不能显示
  *      「解析中」；`run` 状态也只是「有人领取过」，不等于一定在跑。
- *   2. **重试不是断点恢复**：重新领取会从头解析整个文件，没有检查点；而且本界面
+ *   2. PDF 可复用已保存的页面，其他阶段仍可能重新处理；而且本界面
  *      触发不了重试/取消（上传管道没有这两个 HTTP 路由）。
  */
 
@@ -96,6 +100,9 @@ interface BatchItem {
   key: string
   filename: string
   mediaType: string | null
+  /** 201 返回的签名识别结果：上传当刻就能发现内容与扩展名不符 */
+  mediaTypeDetected: string | null
+  recognitionState: string | null
   createdAt: string | null
   phase: BatchPhase
   rejectedReason: string
@@ -147,12 +154,16 @@ async function load(): Promise<void> {
     pageCount.value = typeof res?.count === 'number' ? res.count : uploads.value.length
     worker.value = res?.worker ?? null
     error.value = ''
+    lastLoadFailed = false
   } catch (e: unknown) {
     // 读不到就清空，绝不保留上一次的列表假装这次也读到了（403/422 时尤其重要）。
+    // 但「清空」只是这一次的数据事实：正在进行的索引观察由 syncIndexWatch 单独记账，
+    // 一次瞬时故障不该把用户打回手动刷新。
     uploads.value = []
     pageCount.value = 0
     worker.value = null
     error.value = errorTextFrom(e, '上传记录加载失败')
+    lastLoadFailed = true
   } finally {
     loading.value = false
   }
@@ -160,8 +171,96 @@ async function load(): Promise<void> {
 
 function applyFilters(): void {
   Object.assign(applied, filters)
+  // 用户主动重载是一次新的观察：把指纹清掉，自动刷新的次数预算重新开始
+  // （否则一次「已停止自动刷新」会永久粘在页面上，用户重新加载后也恢复不了）。
+  indexWatchKey = ''
+  indexWatchState.value = 'idle'
   void load()
 }
+
+/* ── 索引建立中的有界自动刷新 ───────────────────────────────────────────
+   理由与纪律写在 uploadHonesty.ts 的 indexWatchNotice 上方；这里只负责驱动。 */
+
+/** 本页**确实**还在建索引的行（列表项自带 vector_index；缺失/其它值都不算）。 */
+const pendingIndexIds = computed(() =>
+  uploads.value.filter((u) => u.vector_index === 'pending').map((u) => u.upload_id),
+)
+
+const indexWatchState = ref<IndexWatchState>('idle')
+const indexWatchAttempts = ref(0)
+let indexWatchRunning = false
+/** 当前这组 pending 行的指纹：换了一批就重置预算，避免上一次的耗尽状态拖累新的文件。 */
+let indexWatchKey = ''
+
+const indexWatchText = computed(() =>
+  indexWatchNotice(pendingIndexIds.value.length, indexWatchState.value, indexWatchAttempts.value),
+)
+
+/** 处理器**确定**没在运行才算停下的理由（心跳读不出来 ≠ 未运行，见 workerHonesty）。 */
+const workerStopsIndex = computed(
+  () => worker.value?.alive === false && worker.value?.error !== 'UPLOAD_WORKER_HEARTBEAT_UNREADABLE',
+)
+
+/** 上一次列表读取是否失败：失败时列表按纪律被清空，但那不等于「已经没有 pending」。 */
+let lastLoadFailed = false
+
+/** 每次列表更新后重新判断：要不要开始、继续、还是停下。决策本身是纯函数
+ *  （uploadHonesty.nextIndexWatch，可被执行判据直接跑），这里只负责应用结果。 */
+function syncIndexWatch(): void {
+  const stale = lastLoadFailed
+  const key = pendingIndexIds.value.join(',')
+  const step = nextIndexWatch({
+    pending: pendingIndexIds.value.length,
+    key,
+    lastKey: indexWatchKey,
+    attempts: indexWatchAttempts.value,
+    running: indexWatchRunning,
+    workerDown: workerStopsIndex.value,
+    staleRead: stale,
+  })
+  // 读失败时列表被清空，那不是「观察对象变了」：保留原指纹，别让预算被重置
+  // （否则「失败一次、成功一次」交替出现就等于没有上限）。
+  if (!stale) indexWatchKey = key
+  indexWatchAttempts.value = step.attempts
+  indexWatchState.value = step.state
+  if (step.start && !indexWatchRunning && !disposed) void runIndexWatch()
+}
+
+async function runIndexWatch(): Promise<void> {
+  if (indexWatchRunning) return
+  indexWatchRunning = true
+  try {
+    // 每一圈都重新决策一次：决策说「不是 watching」就停（耗尽/处理器不在/已无 pending）。
+    while (!disposed && indexWatchState.value === 'watching') {
+      await sleep(POLL_INTERVAL_MS)
+      if (disposed) return
+      indexWatchAttempts.value += 1
+      await load()
+      if (disposed) return
+      syncIndexWatch()
+      // 展开的行也要跟着更新：详情里的索引事实同样是会变的。
+      if (openId.value) await refreshOpenDetail()
+    }
+  } finally {
+    indexWatchRunning = false
+  }
+}
+
+/** 静默重读当前展开行；失败只写详情错误位，不覆盖列表错误。 */
+async function refreshOpenDetail(): Promise<void> {
+  const id = openId.value
+  if (!id) return
+  try {
+    const detail = await getUpload(id)
+    details[id] = detail
+    syncListRow(id, detail)
+  } catch (e: unknown) {
+    detailErrors[id] = errorTextFrom(e, '读取上传详情失败')
+  }
+}
+
+/** 列表被替换（筛选/复核后回填）时都重新判断一次；只在 pending 存在时才会真的走起来。 */
+watch(pendingIndexIds, () => syncIndexWatch())
 
 /* ── 详情读取 ─────────────────────────────────────────────────────────── */
 
@@ -176,6 +275,8 @@ function syncListRow(
     | 'searchable'
     | 'index_state'
     | 'index_note'
+    | 'vector_index'
+    | 'index_error_code'
     | 'block_count'
     | 'locator_count'
   >,
@@ -188,6 +289,9 @@ function syncListRow(
   hit.searchable = src.searchable
   hit.index_state = src.index_state
   hit.index_note = src.index_note
+  // 索引事实同样回填：它决定「复核通过」是否可用，读过详情后列表行必须跟上。
+  hit.vector_index = src.vector_index
+  hit.index_error_code = src.index_error_code
   hit.block_count = src.block_count
   hit.locator_count = src.locator_count
 }
@@ -240,8 +344,32 @@ async function approveRow(row: FilesRowVM): Promise<void> {
     }
   } catch (e: unknown) {
     approveNotices[id] = { text: errorTextFrom(e, '复核失败'), tone: 'bad' }
+    // 服务端以「索引还在建立」拒绝时，本行手上的 vector_index 是旧的（或列表行原本没有）。
+    // 立刻把详情读回来，界面才能从「可点」切到「正在建索引」，而不是留一个按一次红一次的
+    // 按钮；这一句判断用的是服务端错误码，不是本地猜测。
+    if (errorCodeOf(e) === 'UPLOAD_INDEX_IN_PROGRESS') void refreshAfterRejectedApprove(id)
   } finally {
     approvingId.value = null
+  }
+}
+
+/** 读取一个小工具，避免把 `as any` 散在流程里。 */
+function errorCodeOf(e: unknown): string | null {
+  const code = (e as { errorCode?: unknown } | null)?.errorCode
+  return typeof code === 'string' && code ? code : null
+}
+
+/** 复核被拒后同步真实详情；本轮界面已可能过期，所以这一读是交互的一部分，不是可选优化。 */
+async function refreshAfterRejectedApprove(uploadId: string): Promise<void> {
+  try {
+    const detail = await getUpload(uploadId)
+    details[uploadId] = detail
+    syncListRow(uploadId, detail)
+    const bit = batchItems.value.find((i) => i.uploadId === uploadId)
+    if (bit) bit.status = detail.status
+  } catch (e: unknown) {
+    // 读不回来也不能把「复核被拒」换成「读取失败」：两者都写出来，各有各的位置。
+    detailErrors[uploadId] = errorTextFrom(e, '读取上传详情失败')
   }
 }
 
@@ -261,6 +389,8 @@ function onPick(files: File[]): void {
       key,
       filename: file.name,
       mediaType: null,
+      mediaTypeDetected: null,
+      recognitionState: null,
       createdAt: stamp,
       phase: 'pending',
       rejectedReason: '',
@@ -323,28 +453,18 @@ async function uploadAndPoll(item: BatchItem): Promise<void> {
     const created = await uploadFile(file, item.filename, batchProvenance)
     item.uploadId = created.upload_id
     item.mediaType = created.media_type
+    // 识别结果随 201 一起返回：内容与扩展名不符在上传当刻就能提示，不必等解析失败。
+    item.mediaTypeDetected = created.media_type_detected ?? null
+    item.recognitionState = created.recognition_state ?? null
     // 201 的 status 是任务**当前**状态，不一定是 queued（重传相同字节是幂等的）。
     // 一律按响应原样渲染，不替服务端假设。
     item.status = created.status
     item.phase = 'polling'
-    if (isTerminal(created.status)) {
-      await readDetailOnce(item)
-      item.phase = 'settled'
-      return
-    }
     await pollUntilTerminal(item)
   } catch (e: unknown) {
     item.phase = 'error'
     item.errorText = errorTextFrom(e, '上传失败')
   }
-}
-
-async function readDetailOnce(item: BatchItem): Promise<void> {
-  if (!item.uploadId) return
-  const detail = await getUpload(item.uploadId)
-  details[item.uploadId] = detail
-  item.status = detail.status
-  item.errorText = ''
 }
 
 async function pollUntilTerminal(item: BatchItem): Promise<void> {
@@ -355,7 +475,8 @@ async function pollUntilTerminal(item: BatchItem): Promise<void> {
       details[item.uploadId] = detail
       item.status = detail.status
       item.errorText = ''
-      if (isTerminal(detail.status)) {
+      // Parsing can be terminal while the same generation is still building its index.
+      if (isTerminal(detail.status) && detail.vector_index !== 'pending') {
         item.phase = 'settled'
         return
       }
@@ -387,6 +508,9 @@ function batchPhaseText(item: BatchItem): string {
   if (item.phase === 'pending') return `等待上传（同时最多 ${MAX_CONCURRENT_UPLOADS} 个）…`
   if (item.phase === 'uploading') return '正在上传文件内容…'
   if (item.phase === 'polling') {
+    if (item.uploadId && details[item.uploadId]?.vector_index === 'pending') {
+      return '解析已完成，正在建立当前版本的问答索引…'
+    }
     if (item.status && item.status !== 'queued') {
       return `服务端受理后，当前状态是「${statusLabel(item.status)}」（重传相同内容是幂等的，不一定是排队中）；这里按响应原样显示，正在轮询详情。`
     }
@@ -403,6 +527,10 @@ const batchRows = computed<FilesRowVM[]>(() =>
       uploadId: item.uploadId,
       filename: item.filename,
       mediaType: item.mediaType,
+      // 201 的识别结果优先；打开详情后详情里的同一份事实覆盖它（服务端在入队时写一次，
+      // 两处本来就是同一条记录，不会出现两种结论）。
+      mediaTypeDetected: detail?.media_type_detected ?? item.mediaTypeDetected,
+      recognitionState: detail?.recognition_state ?? item.recognitionState,
       createdAt: item.createdAt,
       status: item.status,
       reviewState: detail?.review_state ?? null,
@@ -410,6 +538,7 @@ const batchRows = computed<FilesRowVM[]>(() =>
       indexState: detail ? detail.index_state : null,
       indexNote: detail ? detail.index_note : null,
       indexErrorCode: detail ? detail.index_error_code : null,
+      vectorIndex: detail ? detail.vector_index : null,
       blockCount: detail ? detail.block_count : null,
       locatorCount: detail ? detail.locator_count : null,
       worker: detail?.worker ?? null,
@@ -434,6 +563,9 @@ const listRows = computed<FilesRowVM[]>(() =>
       // filename 可能为 null（元数据缺失的行）：如实说「接口未给出文件名」，不填占位假名。
       filename: u.filename || '（接口未给出文件名）',
       mediaType: u.media_type,
+      // 列表项与详情共用同一投影（服务端 _item）：两处读到的是同一条记录。
+      mediaTypeDetected: u.media_type_detected ?? null,
+      recognitionState: u.recognition_state ?? null,
       createdAt: u.created_at,
       status: u.status,
       reviewState: u.review_state,
@@ -441,6 +573,9 @@ const listRows = computed<FilesRowVM[]>(() =>
       indexState: u.index_state,
       indexNote: u.index_note,
       indexErrorCode: u.index_error_code,
+      // 列表项也带索引事实（服务端 _item），否则刷新列表后就分不清
+      // 「正在建索引」与「建索引失败」，只能提供一个必然被 409 拒绝的按钮。
+      vectorIndex: u.vector_index,
       blockCount: u.block_count,
       locatorCount: u.locator_count,
       // 列表行只有接口顶层的 worker（逐行没有自己的心跳）。
@@ -542,6 +677,14 @@ onBeforeUnmount(() => {
       </header>
 
       <div class="files-body">
+        <FilesSummaryStrip
+          :rows="listRows"
+          :worker="worker"
+          :page-count="pageCount"
+          :loading="loading"
+        />
+
+        <div class="files-split">
         <FilesUploadPanel
           v-model:provenance="provenance"
           :running="batchRunning"
@@ -557,74 +700,97 @@ onBeforeUnmount(() => {
             <h2 class="files-h2">上传记录</h2>
             <span class="files-count" data-testid="files-count">{{ countText }}</span>
           </div>
-          <p class="files-count-note">
-            服务端不支持翻页，也不给总数：上面这个数字只是本页条数，不能当成全部记录数。
-          </p>
 
-          <p class="files-worker" :class="workerTone" data-testid="files-worker-banner">
-            {{ workerBanner }}
-          </p>
+          <!-- 状态提示区：处理器心跳 / 索引自动刷新 / 复核闸门各占一行，语义色条区分优先级 -->
+          <div class="files-notices">
+            <p class="files-notice" :class="workerTone" data-testid="files-worker-banner">
+              {{ workerBanner }}
+            </p>
 
-          <div class="files-filters">
-            <label class="files-fl" for="files-filter-status">状态</label>
-            <select
-              id="files-filter-status"
-              v-model="filters.status"
-              class="files-fs"
-              data-testid="files-filter-status"
+            <!-- 索引建立中的有界自动刷新：措辞只有 uploadHonesty.indexWatchNotice 一处 -->
+            <p
+              v-if="indexWatchText"
+              class="files-notice"
+              :class="`tone-${indexWatchText.tone}`"
+              data-testid="files-index-watch"
+              :data-index-watch-state="indexWatchState"
             >
-              <option value="">全部状态</option>
-              <option v-for="opt in UPLOAD_STATUS_OPTIONS" :key="opt.value" :value="opt.value">
-                {{ opt.label }}（{{ opt.value }}）
-              </option>
-            </select>
+              {{ indexWatchText.text }}
+            </p>
 
-            <label class="files-fl" for="files-filter-media">文件类型</label>
-            <select
-              id="files-filter-media"
-              v-model="filters.media_type"
-              class="files-fs"
-              data-testid="files-filter-media"
-            >
-              <option value="">全部类型</option>
-              <option v-for="opt in MEDIA_TYPE_OPTIONS" :key="opt.value" :value="opt.value">
-                {{ opt.label }}
-              </option>
-            </select>
-
-            <label class="files-fl" for="files-filter-since">此时间之后</label>
-            <input
-              id="files-filter-since"
-              v-model="filters.since"
-              class="files-fi"
-              type="text"
-              placeholder="如 2026-10-01"
-              data-testid="files-filter-since"
-            />
-
-            <label class="files-fl" for="files-filter-limit">最多显示</label>
-            <input
-              id="files-filter-limit"
-              v-model.number="filters.limit"
-              class="files-fi files-fi-num"
-              type="number"
-              min="1"
-              max="200"
-              data-testid="files-filter-limit"
-            />
-
-            <button
-              class="files-apply"
-              type="button"
-              :disabled="loading"
-              data-testid="files-apply"
-              @click="applyFilters"
-            >
-              应用筛选
-            </button>
+            <p class="files-notice tone-info" data-testid="files-approve-gate">
+              {{ APPROVE_GATE_NOTE }}
+            </p>
           </div>
 
-          <p class="files-gate-note" data-testid="files-approve-gate">{{ APPROVE_GATE_NOTE }}</p>
+          <div class="files-filters">
+            <div class="files-field">
+              <label class="files-fl" for="files-filter-status">状态</label>
+              <select
+                id="files-filter-status"
+                v-model="filters.status"
+                class="files-fs"
+                data-testid="files-filter-status"
+              >
+                <option value="">全部状态</option>
+                <option v-for="opt in UPLOAD_STATUS_OPTIONS" :key="opt.value" :value="opt.value">
+                  {{ opt.label }}（{{ opt.value }}）
+                </option>
+              </select>
+            </div>
+
+            <div class="files-field">
+              <label class="files-fl" for="files-filter-media">文件类型</label>
+              <select
+                id="files-filter-media"
+                v-model="filters.media_type"
+                class="files-fs"
+                data-testid="files-filter-media"
+              >
+                <option value="">全部类型</option>
+                <option v-for="opt in MEDIA_TYPE_OPTIONS" :key="opt.value" :value="opt.value">
+                  {{ opt.label }}
+                </option>
+              </select>
+            </div>
+
+            <div class="files-field">
+              <label class="files-fl" for="files-filter-since">此时间之后</label>
+              <input
+                id="files-filter-since"
+                v-model="filters.since"
+                class="files-fi"
+                type="text"
+                placeholder="如 2026-10-01"
+                data-testid="files-filter-since"
+              />
+            </div>
+
+            <div class="files-field">
+              <label class="files-fl" for="files-filter-limit">最多显示</label>
+              <input
+                id="files-filter-limit"
+                v-model.number="filters.limit"
+                class="files-fi files-fi-num"
+                type="number"
+                min="1"
+                max="200"
+                data-testid="files-filter-limit"
+              />
+            </div>
+
+            <div class="files-field files-field-action">
+              <button
+                class="files-apply"
+                type="button"
+                :disabled="loading"
+                data-testid="files-apply"
+                @click="applyFilters"
+              >
+                {{ loading ? '应用中…' : '应用筛选' }}
+              </button>
+            </div>
+          </div>
 
           <p v-if="error" class="files-error" data-testid="files-error">{{ error }}</p>
           <p v-if="loading" class="files-hint" data-testid="files-loading">
@@ -643,8 +809,12 @@ onBeforeUnmount(() => {
             />
           </ul>
 
-          <p class="files-retry" data-testid="files-retry-note">{{ RETRY_HONESTY_TEXT }}</p>
+          <details class="files-help">
+            <summary>数据说明</summary>
+            <p class="files-help-body" data-testid="files-retry-note">{{ RETRY_HONESTY_TEXT }}</p>
+          </details>
         </section>
+        </div>
       </div>
     </div>
   </div>
@@ -667,47 +837,55 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 侧栏收缩会改变主区宽度：顶栏/卡片按内容宽度收放。 */
+  container: files-page / inline-size;
 }
 .files-topbar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 14px 28px;
+  min-height: var(--topbar-h);
+  padding: 0 var(--page-pad-x);
   border-bottom: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
 }
 .files-tb-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
-/* 标题与「模型接入」页一致：蓝色、15px、600（原来是 16px 灰黑，属离群值） */
+/* 页面标题是深色主信息；蓝色只留给主操作与链接，不让顶栏次操作与主 CTA 争抢焦点。 */
 .files-tb-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .files-tb-note {
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
-/* 顶栏按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .files-tb-action {
   margin-left: auto;
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .files-tb-action:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .files-tb-action:disabled {
   opacity: 0.6;
@@ -717,103 +895,144 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 28px 40px;
-  max-width: 1180px;
+  padding: 20px var(--page-pad-x) 40px;
   width: 100%;
 }
-.files-list-head {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
+/* 宽屏：上传区与记录列表并排，概览条保持全宽。 */
+@container files-page (min-width: 1240px) {
+  .files-split {
+    display: grid;
+    grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
 }
 .files-h2 {
   margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
+}
+/* 列表头：标题 + 本页条数一行放完（原来下面还有一行小字重复同一个口径）。 */
+.files-list-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 .files-count {
   font-size: 13.5px;
-  color: var(--color-body);
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
-.files-count-note,
-.files-gate-note,
-.files-retry {
-  margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--color-text);
-  /* 这段文案里用 \n 分段，靠 pre-line 真的换行 */
-  white-space: pre-line;
+/* 状态提示区：处理器心跳 / 索引自动刷新 / 复核闸门各占一行，统一浅底细描边卡片。 */
+.files-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
 }
-.files-retry {
-  margin-top: 16px;
-}
-/* 去框：后台处理器状态原来也是「描边 + 圆角 + 浅灰底」。它的类名不含 warn/notice 之类关键词，上一轮全量扫描漏了。改成无框 + 左侧 2px 细条（正常态蓝，is-warn 橙）。 */
-.files-worker {
-  margin: 12px 0 0;
+.files-notice {
+  margin: 0;
   font-size: 13.5px;
-  line-height: 1.7;
-  padding: 2px 0 2px 14px;
-  border: 0;
-  border-left: 2px solid var(--color-accent);
-  border-radius: 0;
-  background: none;
+  line-height: 1.65;
+  padding: 8px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  color: var(--color-body);
+  word-break: break-word;
+}
+.files-notice.is-ok {
+  border-color: rgba(21, 128, 61, 0.22);
+  background: var(--color-ok-soft);
   color: var(--color-text);
 }
-.files-worker.is-warn {
-  border-left-color: #d97706;
+.files-notice.is-warn,
+.files-notice.tone-warn {
+  border-color: rgba(180, 83, 9, 0.24);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+.files-notice.tone-info {
+  border-color: rgba(29, 78, 216, 0.16);
+  background: var(--color-info-soft);
   color: var(--color-text);
 }
-/* 筛选栏不再拉成一整条：限制最大宽度、加大间距、控件底对齐。 */
+/* 筛选区做成一张浅雾卡片：标签在上、控件在下，白底控件落在浅灰面板里层级分明。 */
 .files-filters {
   display: flex;
-  align-items: center;
-  gap: 10px 18px;
+  align-items: flex-end;
+  gap: 14px;
   flex-wrap: wrap;
-  max-width: 1140px;
-  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-surface-subtle);
+}
+.files-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.files-field-action {
+  margin-left: auto;
 }
 .files-fl {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .files-fs,
 .files-fi {
   font: inherit;
   font-size: 13.5px;
-  padding: 5px 8px;
+  padding: 6px 10px;
   border-radius: 8px;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--color-line-strong);
   background: var(--color-panel);
   color: var(--color-text);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-/* 固定宽度：原来只给 max-width，几个控件宽窄不一，排起来参差。 */
+.files-fs:focus-visible,
+.files-fi:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
 .files-fs {
-  width: 160px;
+  width: 180px;
   min-width: 0;
 }
 .files-fi {
-  width: 200px;
+  width: 170px;
 }
 .files-fi-num {
-  width: 72px;
+  width: 84px;
+  font-family: var(--font-mono);
 }
-/* 筛选按钮统一成实心蓝（原来是浅蓝底蓝字，同页其它按钮已是实心蓝） */
 .files-apply {
   font: inherit;
   font-size: 13.5px;
   font-weight: 600;
-  padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  padding: 6px 16px;
+  border-radius: 8px;
+  border: 1px solid rgba(29, 78, 216, 0.34);
+  background: var(--color-panel);
+  color: var(--color-accent);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
 .files-apply:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
   color: #ffffff;
 }
 .files-apply:disabled {
@@ -822,25 +1041,76 @@ onBeforeUnmount(() => {
 }
 .files-rows {
   list-style: none;
-  margin: 10px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .files-hint,
 .files-empty {
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
   line-height: 1.7;
 }
 .files-empty {
-  padding: 24px 0;
+  margin: 12px 0 0;
+  padding: 22px 0;
+  text-align: center;
 }
 .files-error {
-  font-size: 14px;
-  color: #e11d48;
-  padding: 10px 0;
+  font-size: 13.5px;
+  color: var(--color-danger);
+  padding: 10px 11px;
+  border-left: 2px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  border-radius: 6px;
   word-break: break-all;
+}
+/* 长说明收进折叠区：默认收起，点开才展开，避免正文被三行免责说明挤走。 */
+.files-help {
+  margin-top: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+.files-help > summary {
+  padding: 8px 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-muted);
+  cursor: pointer;
+  list-style: none;
+}
+.files-help > summary::-webkit-details-marker {
+  display: none;
+}
+.files-help > summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+}
+.files-help[open] > summary::before {
+  content: '▾ ';
+}
+.files-help-body {
+  margin: 0;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--color-line);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--color-body);
+  /* 这段文案里用 \n 分段，靠 pre-line 真的换行 */
+  white-space: pre-line;
+}
+
+/* 窄宽度下顶栏说明让位给标题与刷新按钮，避免按钮被挤出可视区。 */
+@container files-page (max-width: 760px) {
+  .files-topbar {
+    padding: 10px 16px;
+    min-height: 48px;
+  }
+  .files-tb-note {
+    display: none;
+  }
 }
 </style>

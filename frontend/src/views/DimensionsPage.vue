@@ -2,7 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import SideNav from '../components/SideNav.vue'
-import AnimatedList from '../components/bits/AnimatedList/AnimatedList.vue'
+
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 import {
   featureReviews,
   getBinding,
@@ -295,7 +296,7 @@ onMounted(() => {
 
 <template>
   <div class="mainpage">
-    <SideNav @new-chat="backToChat" />
+    <SideNav v-if="!embedded" @new-chat="backToChat" />
 
     <div class="center">
       <header class="topbar">
@@ -313,13 +314,11 @@ onMounted(() => {
       <div class="body">
         <div class="dim-identity" data-testid="dim-identity">
           <template v-if="identity">
-            <p>
-              当前身份：{{ identity.display_name }}（{{ identity.user_id }}） · 角色：{{ roleSummary }}
-            </p>
-            <ul class="dim-note">
-              <li>保存快照与登记：需要 admin（管理员）角色。</li>
-              <li>使用审批：需要 approver（审批员）角色。</li>
-            </ul>
+            <span class="dim-id-name">{{ identity.display_name }}</span>
+            <code class="dim-id-uid" :title="identity.user_id">{{ identity.user_id }}</code>
+            <span class="dim-id-sep" aria-hidden="true">·</span>
+            <span class="dim-id-role" :title="`角色：${roleSummary}`">{{ roleSummary }}</span>
+            <span class="dim-id-hint">登记与保存快照需 admin；使用审批需 approver</span>
           </template>
           <template v-else>{{ identityError || '身份未知' }}</template>
         </div>
@@ -329,28 +328,34 @@ onMounted(() => {
         <p v-if="loading" class="dim-hint" data-testid="dim-loading">正在加载…</p>
 
         <template v-else>
-          <!-- 页首诚实声明：记录链 + 两个 authentication 事实的分工。
-               框保留（用户觉得全去掉会单调），但各段落逐条淡入、段间距放大。 -->
-          <AnimatedList tag="section" class="dim-contract" data-testid="dim-contract-note">
-            <p class="dim-contract-line">
-              记录链：注册尺寸记录 → 绑定（必须引用一条已确认的关联复核）→ 独立使用审批 → 对照快照（可回放）。
-            </p>
-            <p class="dim-contract-line">
-              任何一次评估里，下面三项都是 <b>false</b>，这一点不会随操作变化：
-            </p>
-            <ul class="dim-note">
-              <li><code>authentication_verified</code>（输入是否经过外部认证）：输入是作者自述的合成 / 本地记录。</li>
-              <li><code>formal_drawing_approval</code>（图纸是否正式批准）：本流程不做图纸的正式批准。</li>
-              <li><code>product_quality_conclusion</code>（是否是产品质量判定）：对照结果不是产品质量判定。</li>
-            </ul>
-            <p class="dim-contract-line">
-              响应外层还有一个 <code>authentication.verified = true</code>：它只说这次本地读取走了鉴权，
-              与上面三个 false 回答的是<b>不同</b>的问题，不能互相推导。
-            </p>
-            <p class="dim-contract-line dim-contract-muted">
-              对照结论只有两种区间关系（落在标注区间内 / 外），它不构成公差判定、不构成制造授权。
-            </p>
-          </AnimatedList>
+          <!-- 页首诚实声明收进折叠区：**结论不是制造授权、也不是质量判定**这句留在 summary 上
+               常驻可见；三个恒为 false 的字段与外层 authentication.verified 的分工在展开区内
+               逐条列出（一条都没删，只是不再让 5 段说明把第一屏正文全占掉）。 -->
+          <details class="dim-contract" data-testid="dim-contract-note">
+            <summary class="dim-contract-summary">
+              评估口径与边界：结论只说明与图纸标注区间的关系，不是制造授权，也不是产品质量判定。
+            </summary>
+            <div class="dim-contract-body">
+              <p class="dim-contract-line">
+                记录链：注册尺寸记录 → 绑定（必须引用一条已确认的关联复核）→ 独立使用审批 → 对照快照（可回放）。
+              </p>
+              <p class="dim-contract-line">
+                任何一次评估里，下面三项都是 <b>false</b>，这一点不会随操作变化：
+              </p>
+              <ul class="dim-note">
+                <li><code>authentication_verified</code>（输入是否经过外部认证）：输入是作者自述的合成 / 本地记录。</li>
+                <li><code>formal_drawing_approval</code>（图纸是否正式批准）：本流程不做图纸的正式批准。</li>
+                <li><code>product_quality_conclusion</code>（是否是产品质量判定）：对照结果不是产品质量判定。</li>
+              </ul>
+              <p class="dim-contract-line">
+                响应外层还有一个 <code>authentication.verified = true</code>：它只说这次本地读取走了鉴权，
+                与上面三个 false 回答的是<b>不同</b>的问题，不能互相推导。
+              </p>
+              <p class="dim-contract-line dim-contract-muted">
+                对照结论只有两种区间关系（落在标注区间内 / 外），它不构成公差判定、不构成制造授权。
+              </p>
+            </div>
+          </details>
 
           <div class="dim-cols">
             <!-- 左栏：两个列表 -->
@@ -554,25 +559,25 @@ onMounted(() => {
           <section class="dim-panel dim-admin" data-testid="dim-admin">
             <div class="dim-admin-head">
               <h3 class="dim-panel-title">管理员登记</h3>
+              <p class="dim-admin-note">登记与绑定均为 admin 操作；绑定必须引用一条已确认的关联复核。</p>
               <button class="dim-toggle" type="button" data-testid="dim-admin-toggle" @click="adminOpen = !adminOpen">
                 {{ adminOpen ? '收起表单' : '展开表单' }}
               </button>
             </div>
-            <ul class="dim-note">
-              <li>登记尺寸记录与登记绑定都是 admin（管理员）操作。</li>
-              <li>绑定必须引用一条已确认的关联复核。</li>
-              <li>本页只读取复核记录，不代替人工确认。</li>
-            </ul>
-            <DimensionAdminForms
-              v-if="adminOpen"
-              :is-admin="isAdmin"
-              :sources="sources"
-              :sources-error="sourcesError"
-              :measurements="measurements"
-              :bindings="bindings"
-              @registered-measurement="onMeasurementRegistered"
-              @registered-binding="onBindingRegistered"
-            />
+            <div v-if="adminOpen" class="dim-admin-body">
+              <ul class="dim-note">
+                <li>本页只读取复核记录，不代替人工确认。</li>
+              </ul>
+              <DimensionAdminForms
+                :is-admin="isAdmin"
+                :sources="sources"
+                :sources-error="sourcesError"
+                :measurements="measurements"
+                :bindings="bindings"
+                @registered-measurement="onMeasurementRegistered"
+                @registered-binding="onBindingRegistered"
+              />
+            </div>
           </section>
         </template>
       </div>
@@ -598,47 +603,55 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 侧栏收缩会改变主区宽度：本页分栏按内容宽度判断。 */
+  container: dimensions-page / inline-size;
 }
 .topbar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 14px 28px;
+  min-height: var(--topbar-h);
+  padding: 0 var(--page-pad-x);
   border-bottom: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
 }
 .tb-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
-/* 标题与「模型接入」页一致：蓝色、15px、600（原来是 16px 灰黑，属离群值） */
+/* 板块标题是深色主信息；顶栏刷新退回中性白底描边，蓝色只留给主操作与链接。 */
 .tb-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .tb-note {
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
-/* 顶栏按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .tb-action {
   margin-left: auto;
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .tb-action:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .tb-action:disabled {
   opacity: 0.6;
@@ -648,23 +661,48 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 28px 48px;
-  max-width: 1320px;
   width: 100%;
+  max-width: var(--content-max-data);
+  margin-inline: auto;
+  padding: 20px var(--page-pad-x) 40px;
 }
+/* 身份条：一行放完（姓名 + 用户 id + 角色 + 权限提示），不再占三行的框加两条 bullet。 */
 .dim-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 0 0 12px;
   font-size: 13.5px;
+  color: var(--color-body);
+  line-height: 1.6;
+}
+.dim-id-name {
+  font-weight: 600;
   color: var(--color-text);
-  line-height: 1.7;
 }
-.dim-identity > p {
-  margin: 0 0 4px;
+.dim-id-uid {
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
-/* 说明文字按条列出：每行一条、前面一个蓝点（与 GovernancePage 的 .gov-note、
-   FieldsPage 的 .fields-note 同一套写法）。类名前缀 dim- 不会撞 Tailwind 工具类。 */
+.dim-id-sep {
+  color: var(--color-line);
+}
+.dim-id-role {
+  font-size: 13.5px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+.dim-id-hint {
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+/* 说明文字按条列出：每行一条、前面一个中性灰点（原来是蓝点，和操作色抢注意力）。 */
 .dim-note {
-  margin: 4px 0 16px;
+  margin: 4px 0 12px;
   padding: 0;
   max-width: 1000px;
   list-style: none;
@@ -673,7 +711,7 @@ onMounted(() => {
   gap: 5px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-body);
 }
 .dim-note > li {
   position: relative;
@@ -684,39 +722,67 @@ onMounted(() => {
   position: absolute;
   left: 2px;
   top: 0.62em;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .dim-note b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .dim-note code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
-  background: var(--color-ink);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  background: var(--color-surface-sunken);
   border-radius: 4px;
   padding: 1px 5px;
 }
-/* 去框：改成左侧 2px 橙细线分组，不加底色、不加圆角。与 CAD 页的 .cad-declare、权威页的 .auth-failclosed 同一套处理（原来这几处都是「圆角 + 浅底 + 描边」的卡片，用户反馈太丑）。这个块外面包了 Vue Bits 的 AnimatedList，各段逐条淡入。 */
+/* 评估口径与边界：默认收起（原生 details），summary 上常驻「不是制造授权 / 不是质量判定」
+   这句结论性声明；展开后逐条列出三个恒为 false 的字段与外层 authentication.verified 的分工。
+   原来是 5 段常驻说明，把第一屏正文全占了。 */
 .dim-contract {
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
-  padding: 2px 0 2px 18px;
-  margin-bottom: 32px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+  margin-bottom: 24px;
+}
+.dim-contract-summary {
+  padding: 9px 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--color-body);
+  cursor: pointer;
+  list-style: none;
+}
+.dim-contract-summary::-webkit-details-marker {
+  display: none;
+}
+.dim-contract-summary::before {
+  content: '▸ ';
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.dim-contract[open] .dim-contract-summary::before {
+  content: '▾ ';
+}
+.dim-contract-summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.dim-contract-body {
+  padding: 10px 14px 4px;
+  border-top: 1px solid var(--color-line);
 }
 .dim-contract-line {
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   font-size: 13.5px;
   line-height: 1.85;
   color: var(--color-body);
 }
-.dim-contract-line:last-child {
-  margin-bottom: 0;
+.dim-contract-line b {
+  color: var(--color-text);
+  font-weight: 600;
 }
 .dim-contract-muted {
   color: var(--color-text);
@@ -728,11 +794,6 @@ onMounted(() => {
   gap: 26px;
   align-items: start;
 }
-@media (max-width: 1080px) {
-  .dim-cols {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 .dim-col {
   display: flex;
   flex-direction: column;
@@ -741,23 +802,26 @@ onMounted(() => {
 }
 .dim-panel {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-panel);
-  padding: 14px 16px;
+  padding: 16px 20px;
   min-width: 0;
+  box-shadow: var(--shadow-card);
 }
-/* 面板标题与其它页统一：蓝色、15px、600（原来是 14.5px 灰黑，属离群值） */
 .dim-panel-title {
   margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
-}
-.dim-panel-note {
-  margin: 5px 0 10px;
-  font-size: 13px;
-  line-height: 1.7;
   color: var(--color-text);
+  letter-spacing: -0.01em;
+}.dim-panel-note {
+  margin: 6px 0 10px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--color-muted);
 }
 .dim-list {
   list-style: none;
@@ -774,20 +838,26 @@ onMounted(() => {
   width: 100%;
   text-align: left;
   font: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   padding: 8px 10px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--color-panel);
   color: var(--color-body);
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 .dim-row:hover {
-  border-color: rgba(37, 99, 235, 0.4);
+  border-color: rgba(15, 23, 42, 0.18);
+  background: var(--color-surface-subtle);
 }
 .dim-row.is-open {
   border-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.06);
+  background: var(--color-info-soft);
+}
+.dim-row:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
 }
 .dim-row-id {
   flex: 1;
@@ -796,45 +866,55 @@ onMounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
 }
 .dim-row-ver {
   flex-shrink: 0;
-  font-size: 12.5px;
-  color: var(--color-muted);
+  font-size: 13.5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
   font-variant-numeric: tabular-nums;
 }
 .dim-kv {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 .dim-kv-row {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 12px;
 }
+/* 字段名用正文字体（中文标签用等宽字形很怪），统一 12px 灰、固定宽度，右侧值对齐成一列。 */
 .dim-k {
   flex-shrink: 0;
-  width: 150px;
-  font-size: 13px;
+  width: 140px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .dim-v {
-  font-size: 14px;
+  font-size: 13.5px;
   color: var(--color-text);
   word-break: break-word;
   line-height: 1.7;
 }
+/* 结论性提醒：左侧 2px 信息色条 + 浅底，与列表行里的警示语汇一致。 */
 .dim-caveat {
   margin: 10px 0 0;
-  font-size: 13px;
+  padding: 7px 11px;
+  font-size: 13.5px;
   line-height: 1.7;
+  border-radius: 6px;
+  background: var(--color-info-soft);
   color: var(--color-text);
 }
 .dim-details {
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
   padding: 8px 10px;
 }
 .dim-summary {
@@ -842,11 +922,15 @@ onMounted(() => {
   color: var(--color-body);
   cursor: pointer;
 }
+.dim-summary:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
 .dim-pre {
   margin: 8px 0 0;
   max-height: 320px;
   overflow: auto;
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.6;
   color: var(--color-body);
   white-space: pre-wrap;
@@ -861,7 +945,7 @@ onMounted(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 .dim-approval-row {
   display: flex;
@@ -869,8 +953,8 @@ onMounted(() => {
   gap: 10px;
   padding: 7px 10px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
   font-size: 13.5px;
 }
 .dim-approval-seq {
@@ -878,22 +962,27 @@ onMounted(() => {
   color: var(--color-muted);
   font-variant-numeric: tabular-nums;
 }
+/* 审批结论徽标：浅底 + 同色深字（与列表状态徽标同一套语义色）。 */
 .dim-approval-decision {
   flex-shrink: 0;
-  font-size: 12.5px;
-  padding: 2px 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 1px 9px;
   border-radius: 999px;
-  border: 1px solid var(--color-line);
+  border: 1px solid transparent;
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
 }
 .dim-approval-decision.tone-approved {
-  color: #16a34a;
-  border-color: rgba(22, 163, 74, 0.35);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 .dim-approval-decision.tone-rejected {
-  color: #e11d48;
-  border-color: rgba(225, 29, 72, 0.35);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 .dim-approval-decision.tone-revoked {
+  background: var(--color-surface-sunken);
   color: var(--color-muted);
 }
 .dim-approval-who {
@@ -915,7 +1004,7 @@ onMounted(() => {
 }
 .dim-approval-id {
   flex-shrink: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--color-muted);
 }
 .dim-admin {
@@ -925,43 +1014,83 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
 }
-/* 「展开/收起」按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
+.dim-admin-note {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--color-muted);
+}
+.dim-admin-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-line);
+}
+/* 「展开/收起」是次级操作：中性描边按钮，不再和主操作抢同一个饱和蓝。 */
 .dim-toggle {
   margin-left: auto;
   font: inherit;
   font-size: 13.5px;
-  font-weight: 600;
-  padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  font-weight: 500;
+  padding: 5px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-body);
   cursor: pointer;
 }
 .dim-toggle:hover {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.22);
+  color: var(--color-text);
+}
+.dim-toggle:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
 }
 .dim-hint,
 .dim-empty {
   font-size: 13.5px;
   line-height: 1.7;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .dim-empty {
-  padding: 8px 0;
+  margin: 8px 0 0;
+  padding: 22px 0;
+  text-align: center;
 }
 .dim-warn {
   margin: 8px 0 0;
-  font-size: 13px;
+  padding: 7px 11px;
+  font-size: 13.5px;
   line-height: 1.7;
-  color: #b45309;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-warn);
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
 }
 .dim-error {
   margin: 8px 0 0;
+  padding: 7px 11px;
   font-size: 13.5px;
   line-height: 1.7;
-  color: #e11d48;
+  border-radius: 6px;
+  border-left: 2px solid var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  word-break: break-word;
+}
+
+/* 窄宽度下顶栏说明让位给标题与刷新按钮，避免按钮被挤出可视区。 */
+@container dimensions-page (max-width: 760px) {
+  .topbar {
+    padding: 10px 16px;
+    min-height: 48px;
+  }
+  .tb-note {
+    display: none;
+  }
 }
 </style>

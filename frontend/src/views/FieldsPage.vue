@@ -22,6 +22,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import SideNav from '../components/SideNav.vue'
+import AppIcon from '../components/ui/AppIcon.vue'
+
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 import AnimatedList from '../components/bits/AnimatedList/AnimatedList.vue'
 import FactReviewPanel from '../components/fields/FactReviewPanel.vue'
 import LocatorOverlay from '../components/fields/LocatorOverlay.vue'
@@ -234,7 +237,7 @@ function backToChat(): void {
 
 <template>
   <div class="mainpage">
-    <SideNav @new-chat="backToChat" />
+    <SideNav v-if="!embedded" @new-chat="backToChat" />
 
     <div class="center">
       <header class="topbar">
@@ -327,8 +330,10 @@ function backToChat(): void {
             {{ staleNotice }}
           </p>
 
-          <!-- 空态原来是一句长跑句；改成「一句引导 + 一句说明」两行，读起来不费劲。 -->
           <div v-if="!selectedDocId" class="fields-empty fields-empty-big" data-testid="fields-no-doc">
+            <div class="fields-empty-ico" aria-hidden="true">
+              <AppIcon name="doc" :size="20" />
+            </div>
             <p class="fields-empty-lead">从左侧选一份文档</p>
             <p class="fields-empty-sub">
               这里会列出它通过定位校验的全部事实；每条都能打开原页核对定位，并分别记录复核与审批。
@@ -591,6 +596,10 @@ function backToChat(): void {
       :document-id="selectedDocId || ''"
       :refs="selectedFact.evidence_refs || []"
       :focus-index="overlayIndex"
+      :selection="{
+        version: selectedFact.document_version ?? null,
+        sha256: selectedFact.source_sha256 ?? null,
+      }"
       @close="overlayIndex = null"
     />
   </div>
@@ -613,47 +622,55 @@ function backToChat(): void {
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 侧栏收缩会改变主区宽度：本页分栏按内容宽度判断。 */
+  container: fields-page / inline-size;
 }
 .topbar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 14px 28px;
+  min-height: var(--topbar-h);
+  padding: 0 var(--page-pad-x);
   border-bottom: 1px solid var(--color-line);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(12px);
 }
 .tb-left {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
   min-width: 0;
 }
-/* 标题与「模型接入」页一致：蓝色、15px、600（原来是 16px 灰黑，属离群值） */
 .tb-title {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
+  letter-spacing: -0.01em;
 }
 .tb-note {
-  font-size: 14px;
-  color: var(--color-text);
+  font-size: 13.5px;
+  color: var(--color-muted);
 }
-/* 顶栏按钮统一蓝底白字加粗椭圆（原来是白底细描边） */
 .tb-action {
   margin-left: auto;
   font: inherit;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13.5px;
+  font-weight: 500;
   padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border-radius: 8px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 .tb-action:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
 }
 .tb-action:disabled {
   opacity: 0.6;
@@ -663,21 +680,20 @@ function backToChat(): void {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 28px 40px;
-  max-width: 1080px;
+  padding: 20px var(--page-pad-x) 40px;
   width: 100%;
 }
 /* 本屏是「左列表 + 右详情」两栏：滚动分别交给两栏，外壳不再整体滚动 */
 .fields-body {
   display: flex;
-  gap: 18px;
+  gap: 20px;
   max-width: none;
   overflow: hidden;
-  padding: 16px 24px 18px;
+  padding: 20px var(--page-pad-x) 24px;
 }
 .fields-docs {
   flex-shrink: 0;
-  width: 306px;
+  width: clamp(280px, 20cqi, 340px);
   min-width: 0;
   overflow-y: auto;
   padding-right: 4px;
@@ -693,40 +709,44 @@ function backToChat(): void {
   align-items: baseline;
   gap: 8px;
 }
-/* 三级标题统一：蓝色、15px、600（原来是 15 / 14.5 / 13.5 三种灰黑字号） */
+/* 三级标题统一：深色；h3 15px，h4/h5 14px。 */
 .fields-h3 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .fields-h4 {
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .fields-h5 {
   margin: 14px 0 6px;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .fields-count {
   font-size: 13px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--color-muted);
 }
-/* 说明改成按条列出：每行一个结论，前面一个蓝点（原来是一整段连排）。 */
 .fields-note {
-  margin: 8px 0 10px;
-  padding: 0;
+  margin: 8px 0 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: 12.5px;
-  line-height: 1.7;
-  color: var(--color-text);
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-body);
 }
 .fields-note > li {
   position: relative;
@@ -740,11 +760,11 @@ function backToChat(): void {
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: var(--color-accent);
+  background: var(--color-muted);
 }
 .fields-note b {
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .fields-doc-list {
   list-style: none;
@@ -752,31 +772,36 @@ function backToChat(): void {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .fields-doc-row {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   width: 100%;
   text-align: left;
   font: inherit;
-  padding: 9px 11px;
+  padding: 10px 12px;
   border: 1px solid var(--color-line);
   border-radius: 12px;
   background: var(--color-panel);
   color: var(--color-body);
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
 .fields-doc-row:hover {
-  border-color: rgba(37, 99, 235, 0.4);
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-subtle);
 }
 .fields-doc-row.is-open {
-  border-color: var(--color-accent);
-  background: rgba(37, 99, 235, 0.06);
+  border-color: rgba(29, 78, 216, 0.42);
+  background: var(--color-accent-soft);
+  box-shadow: var(--shadow-card);
 }
 .fields-doc-title {
   font-size: 14px;
+  font-weight: 600;
   color: var(--color-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -784,6 +809,7 @@ function backToChat(): void {
 }
 .fields-doc-meta {
   font-size: 12.5px;
+  font-family: var(--font-mono);
   color: var(--color-muted);
 }
 .fields-doc-badges {
@@ -795,60 +821,45 @@ function backToChat(): void {
 .fields-doc-note {
   font-size: 12.5px;
   line-height: 1.5;
-  color: #d97706;
+  color: var(--color-warn);
 }
-/* 徽标统一蓝底白字加粗椭圆（原来是白底描边） */
+/* 语义胶囊统一为浅底 + 深字 + 细描边，高可读且不喧宾夺主 */
 .fields-badge {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   padding: 1px 8px;
   border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface-subtle);
+  color: var(--color-body);
   white-space: nowrap;
 }
-.fields-badge.is-ok {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
-}
-/* 警示徽标：橙底白字无边框（原来是浅橙底 + 橙字 + 描边）。橙色作为「需注意」
-   的语义保留，只把浅底改成实心，与蓝(正常)/红(异常)药丸统一成实心圆角。 */
-.fields-badge.is-warn {
-  color: #ffffff;
-  font-weight: 600;
-  border-color: transparent;
-  background: #d97706;
-}
-/* is-muted / tone-muted 现在与基础样式等价（保留类名，避免动模板） */
-.fields-badge.is-muted {
-  color: #ffffff;
-  font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
-}
+.fields-badge.is-ok,
 .fields-badge.tone-ok {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
-}
-.fields-badge.tone-warn {
-  color: #ffffff;
+  color: var(--color-ok);
+  border-color: rgba(21, 128, 61, 0.2);
+  background: var(--color-ok-soft);
   font-weight: 600;
-  border-color: transparent;
-  background: #d97706;
+}
+.fields-badge.is-warn,
+.fields-badge.tone-warn {
+  color: var(--color-warn);
+  border-color: rgba(180, 83, 9, 0.22);
+  background: var(--color-warn-soft);
+  font-weight: 600;
 }
 .fields-badge.tone-bad {
-  color: #ffffff; font-weight: 600;
-  border-color: transparent;
-  background: #e11d48;
-}
-.fields-badge.tone-muted {
-  color: #ffffff;
+  color: var(--color-danger);
+  border-color: rgba(190, 18, 60, 0.22);
+  background: var(--color-danger-soft);
   font-weight: 600;
-  border-color: transparent;
-  background: var(--color-accent);
+}
+.fields-badge.is-muted,
+.fields-badge.tone-muted {
+  color: var(--color-muted);
+  border-color: var(--color-line);
+  background: var(--color-surface-sunken);
+  font-weight: 500;
 }
 .fields-doc-head {
   margin-bottom: 10px;
@@ -857,32 +868,30 @@ function backToChat(): void {
   margin: 5px 0 0;
   font-size: 13px;
   line-height: 1.6;
-  color: var(--color-text);
+  color: var(--color-muted);
   word-break: break-all;
 }
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
 }
-/* 去框：改成左侧 2px 蓝细线分组，不加底色、不加圆角。与权威页、图纸页、尺寸页的说明块同一套处理。这个块外面包了 Vue Bits 的 AnimatedList，三条逐条淡入。 */
 .fields-honesty {
-  margin: 0 0 22px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  border-left: 2px solid var(--color-warn);
+  border-radius: 10px;
+  background: var(--color-warn-soft);
   font-size: 13px;
-  line-height: 1.85;
+  line-height: 1.75;
   color: var(--color-text);
 }
-/* 同上：抽取侧报告那块也去框，改左侧蓝细线 + 逐条淡入。 */
 .fields-quality {
-  margin-bottom: 24px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid var(--color-accent);
-  border-radius: 0;
-  background: none;
+  margin-bottom: 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
 .fields-quality-row {
   display: flex;
@@ -958,11 +967,12 @@ function backToChat(): void {
   color: #d97706;
 }
 .fields-detail {
-  margin-top: 14px;
-  padding: 14px 16px;
+  margin-top: 16px;
+  padding: 16px 18px;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-ink);
+  border-radius: 14px;
+  background: var(--color-surface-subtle);
+  box-shadow: var(--shadow-card);
 }
 .fields-detail-head {
   display: flex;
@@ -972,6 +982,7 @@ function backToChat(): void {
 }
 .fields-detail-id {
   font-size: 12.5px;
+  font-family: var(--font-mono);
   color: var(--color-muted);
 }
 .fields-detail-grid {
@@ -1002,13 +1013,14 @@ function backToChat(): void {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .fields-ref {
   border: 1px solid var(--color-line);
   border-radius: 12px;
   background: var(--color-panel);
-  padding: 8px 10px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow-xs);
 }
 .fields-ref-head {
   display: flex;
@@ -1017,9 +1029,9 @@ function backToChat(): void {
   gap: 8px;
 }
 .fields-ref-role {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: #2563eb;
+  color: var(--color-accent);
 }
 .fields-ref-field {
   font-size: 13px;
@@ -1040,70 +1052,86 @@ function backToChat(): void {
   margin: 4px 0 0;
   font-size: 12.5px;
   line-height: 1.6;
-  color: var(--color-text);
+  color: var(--color-muted);
   word-break: break-all;
 }
-/* 「定位到原文 →」：与其它按钮统一成蓝底白字椭圆（原来是白底描边、蓝字） */
+/* 「定位到原文 →」：克制描边胶囊，悬停高亮钴蓝 */
 .fields-link {
   margin-left: auto;
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
   padding: 3px 12px;
   border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--color-accent);
-  color: #ffffff;
+  border: 1px solid rgba(29, 78, 216, 0.34);
+  background: var(--color-panel);
+  color: var(--color-accent);
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .fields-link:hover {
-  background: #1d4ed8;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
   color: #ffffff;
 }
 .fields-hint,
 .fields-empty {
   font-size: 13.5px;
   line-height: 1.75;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .fields-empty {
-  padding: 10px 0;
+  padding: 22px 0;
 }
 .fields-empty-big {
-  padding: 28px 0;
+  margin-top: 4px;
+  padding: 28px 30px;
   max-width: 560px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-panel);
+  box-shadow: var(--shadow-card);
 }
-/* 空态的两行：第一行是把人叫过来的动作，第二行才是说明。字号与颜色拉开层次。 */
+.fields-empty-ico {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 14px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border: 1px solid rgba(29, 78, 216, 0.16);
+}
 .fields-empty-lead {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-text);
 }
 .fields-empty-sub {
   margin: 6px 0 0;
   font-size: 13.5px;
   line-height: 1.75;
-  color: var(--color-text);
+  color: var(--color-muted);
 }
 .fields-error {
   font-size: 13.5px;
   line-height: 1.75;
-  color: #e11d48;
+  color: var(--color-danger);
   padding: 10px 0;
 }
-/* 去框：改左侧 2px 橙细条 + 黑色正文。原来这里是「描边 + 圆角 + 浅底」的卡片，与全站其它提示块不统一；橙作为语义保留在细线上。 */
 .fields-stale {
   margin: 0 0 18px;
-  padding: 2px 0 2px 16px;
-  border: 0;
-  border-left: 2px solid #d97706;
-  border-radius: 0;
-  background: none;
+  padding: 9px 14px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  border-left: 2px solid var(--color-warn);
+  border-radius: 10px;
+  background: var(--color-warn-soft);
   color: var(--color-text);
 }
-@media (max-width: 980px) {
+@container fields-page (max-width: 980px) {
   .fields-body {
     flex-direction: column;
     overflow-y: auto;
@@ -1115,6 +1143,17 @@ function backToChat(): void {
   }
   .fields-detail-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 窄宽度下顶栏说明让位给标题与刷新按钮，避免按钮被挤出可视区。 */
+@container fields-page (max-width: 760px) {
+  .topbar {
+    padding: 10px 16px;
+    min-height: 48px;
+  }
+  .tb-note {
+    display: none;
   }
 }
 </style>

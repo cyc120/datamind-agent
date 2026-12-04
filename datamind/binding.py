@@ -95,15 +95,6 @@ _BASE = {'temperature': 'degC', 'length': 'mm', 'mass': 'g', 'time': 's', 'press
          'count': 'count', 'ratio': '%', 'currency': 'CNY'}
 
 
-class BindingError(ValueError):
-    """A binding could not be established; ``code`` is the stable fail-closed reason."""
-
-    def __init__(self, code: str, detail: str = ''):
-        super().__init__(code + (':' + detail if detail else ''))
-        self.code = code
-        self.detail = detail
-
-
 # ---------------------------------------------------------------- numeric coercion
 
 def decimal_value(value) -> Decimal:
@@ -380,23 +371,6 @@ def time_scope_overlap(left_scope, right_scope):
     return True
 
 
-def scope_contains(scope, instant) -> bool:
-    """Half-open membership of ``instant`` in ``scope``; ``False`` when unknown."""
-    bounds = _scope_bounds(scope)
-    if bounds is None:
-        return False
-    start, end = bounds
-    try:
-        recorded = timestamp(instant)
-    except (ValueError, TypeError):
-        return False
-    if start is not None and recorded < start:
-        return False
-    if end is not None and recorded >= end:
-        return False
-    return True
-
-
 # ---------------------------------------------------------------- entity identity
 
 def normalize_label(label) -> str:
@@ -463,12 +437,6 @@ def entity_bind(label, aliases=None, *, allow_literal: bool = True) -> dict:
 
 
 # ---------------------------------------------------------------- binding record
-
-def canonical_digest(payload) -> str:
-    """Stable sha256 of a JSON payload (sorted keys, no whitespace)."""
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':'),
-                                     ensure_ascii=False, default=str).encode()).hexdigest()
-
 
 def build_binding(*, entity_id, entity_label, version, unit, time_scope, source_ref,
                   source_sha256, extra=None) -> dict:

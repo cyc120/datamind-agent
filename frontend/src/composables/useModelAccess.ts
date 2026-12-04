@@ -103,7 +103,23 @@ const connState = computed<ConnState>(() => {
 /** 没有任何密钥时不允许（也无法）发起检测 */
 const canTest = computed(() => !testing.value && config.value?.has_key !== false)
 
+/**
+ * 顶栏那颗状态灯的提示语（唯一来源）。
+ *
+ * 点它 = **重新检测**：服务离线时用户不必刷新整页（此前那颗灯是个死状态，
+ * 页面打开时后端没起来，就只能一直看到「离线」）。
+ * 注意它只谈「服务」——`has_key` 与连通性是另外两个事实，不在这里冒充。
+ */
+export function serviceHint(state: ServiceState | null | undefined): string {
+  if (state === 'ok') return '服务在线：点击可重新检测'
+  if (state === 'down') return '服务离线：点击重新检测（不必刷新整页）'
+  if (state === 'checking') return '正在检测服务…'
+  return '服务状态未知：点击重新检测'
+}
+
 async function refresh(): Promise<void> {
+  // 重新检测要如实进入「检测中」：否则点击后状态灯纹丝不动，用户以为按钮没生效。
+  serviceState.value = 'checking'
   const tasks: Promise<void>[] = [
     (async () => {
       try {
@@ -262,6 +278,7 @@ export function useModelAccess() {
     serviceInfo,
     serviceText,
     serviceDot,
+    serviceHint: computed(() => serviceHint(serviceState.value)),
     // 模型配置
     configState,
     config,

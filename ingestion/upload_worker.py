@@ -51,6 +51,8 @@ from pathlib import Path
 import signal
 import sys
 import threading
+import time
+import json
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -119,9 +121,22 @@ def run_once(dsn, *, workers, deadline_s):
         return upload_pipeline.drain(dsn, workers=workers, deadline_s=deadline_s)
 
 
+def collect_cache(dsn):
+    from datamind.cache import collect
+    try:
+        report = collect(dsn, apply=True)
+        emit('cache ' + json.dumps(report))
+    except Exception as error:
+        emit(f'cache collection skipped ({type(error).__name__})')
+
+
 def run_watch(dsn, *, workers, deadline_s, interval, stopping, heartbeat):
     """Poll forever until `stopping` is set; a busy slot is a retry, not a fatal error."""
+    next_collection = 0.0
     while not stopping.is_set():
+        if time.monotonic() >= next_collection:
+            collect_cache(dsn)
+            next_collection = time.monotonic() + 86400
         with contextlib.suppress(Exception):
             # Best effort: the heartbeat thread renews anyway, and a lapsed lease is
             # re-acquired on the next successful beat. A transient outage must not kill a
@@ -197,6 +212,7 @@ def main(argv=None):
          f'interval={args.interval:g}')
     try:
         if args.once:
+            collect_cache(dsn)
             try:
                 result = run_once(dsn, workers=args.workers, deadline_s=deadline_s)
             except HTTPException as error:
