@@ -1,80 +1,577 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="826" viewBox="0 0 1280 826" role="img" aria-labelledby="t d"><title id="t">DataMind Agent 系统架构</title><desc id="d">问答从工作台经服务入口到 Agent，再分派给四种执行引擎。文件摄取为文档问答提供索引，运行证据可按需整理为 Wiki。</desc><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1L7 4L1 7" fill="none" stroke="#477d76" stroke-width="1.5"/></marker></defs><style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif}</style>
-<rect x="0" y="0" width="1280" height="826" rx="0" fill="#f8faf6" stroke="none"/>
-<text x="45" y="81" font-size="48" font-weight="700" fill="#153738">DataMind Agent</text>
-<text x="444" y="79" font-size="37" font-weight="600" fill="#153738">系统架构</text>
-<path d="M46 108H1234" stroke="#cbd9d2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<text x="46" y="158" font-size="21" font-weight="650" fill="#176958">用户入口</text>
-<text x="316" y="158" font-size="21" font-weight="650" fill="#176958">任务编排</text>
-<text x="602" y="158" font-size="21" font-weight="650" fill="#176958">执行引擎</text>
-<text x="996" y="158" font-size="21" font-weight="650" fill="#176958">结果与知识</text>
-<path d="M252 331H308" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<path d="M535 331H566" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<path d="M566 213V446" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<path d="M566 213H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<path d="M921 213H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<path d="M566 291H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<path d="M921 291H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<path d="M566 369H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<path d="M921 369H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<path d="M566 447H594" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<path d="M921 447H957" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<path d="M957 213V447" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<path d="M957 260H988" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<rect x="46" y="226" width="206" height="212" rx="14" fill="white" stroke="#bdd1c7"/>
-<text x="66" y="269" font-size="26" font-weight="650" fill="#153738">Vue 工作台</text>
-<text x="66" y="302" font-size="19" font-weight="430" fill="#486766">发起提问与选源</text>
-<path d="M66 326h166" stroke="#dae3dd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<text x="66" y="368" font-size="26" font-weight="650" fill="#153738">FastAPI</text>
-<text x="66" y="402" font-size="19" font-weight="430" fill="#486766">鉴权与流式响应</text>
-<rect x="316" y="244" width="219" height="174" rx="14" fill="#124e45" stroke="none"/>
-<circle cx="346" cy="273" r="4" fill="#a7ebbd"/>
-<circle cx="362" cy="281" r="4" fill="#a7ebbd"/>
-<circle cx="347" cy="290" r="4" fill="#a7ebbd"/>
-<path d="M346 273l16 8-15 9" stroke="#a7ebbd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<text x="338" y="335" font-size="30" font-weight="650" fill="white">Agent 编排</text>
-<text x="338" y="373" font-size="19" font-weight="450" fill="#d2eee0">识别意图 · 分派任务</text>
-<rect x="602" y="181" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
-<text x="618" y="220" font-size="21" font-weight="650" fill="#153738">结构化问数</text>
-<text x="733" y="220" font-size="17" font-weight="450" fill="#486766">生成并执行只读 SQL</text>
-<rect x="602" y="259" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
-<text x="618" y="298" font-size="21" font-weight="650" fill="#153738">工业核验</text>
-<text x="733" y="298" font-size="17" font-weight="450" fill="#486766">比对测量值与规则</text>
-<rect x="602" y="337" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
-<text x="618" y="376" font-size="21" font-weight="650" fill="#153738">跨源比对</text>
-<text x="733" y="376" font-size="17" font-weight="450" fill="#486766">核对多源证据与冲突</text>
-<rect x="602" y="415" width="319" height="64" rx="10" fill="#fff" stroke="#c3d4ca"/>
-<text x="618" y="454" font-size="21" font-weight="650" fill="#153738">文档问答</text>
-<text x="733" y="454" font-size="17" font-weight="450" fill="#486766">检索片段并引用原文</text>
-<rect x="996" y="202" width="239" height="115" rx="14" fill="#dfefe2" stroke="none"/>
-<text x="1017" y="249" font-size="24" font-weight="650" fill="#153738">回答与运行记录</text>
-<text x="1017" y="285" font-size="19" font-weight="430" fill="#486766">保留步骤和证据来源</text>
-<path d="M1115 317v58" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<text x="1132" y="353" font-size="17" font-weight="450" fill="#176958">按需整理</text>
-<rect x="996" y="380" width="239" height="99" rx="14" fill="#fff" stroke="#bdd1c7"/>
-<text x="1017" y="421" font-size="23" font-weight="650" fill="#153738">Wiki 知识图谱</text>
-<text x="1017" y="454" font-size="19" font-weight="430" fill="#486766">发布词条，追溯引用</text>
-<rect x="46" y="546" width="1189" height="105" rx="14" fill="#e8f0e9" stroke="none"/>
-<text x="66" y="587" font-size="24" font-weight="650" fill="#153738">文件摄取</text>
-<text x="66" y="622" font-size="18" font-weight="450" fill="#486766">上传原件并排队</text>
-<text x="300" y="587" font-size="24" font-weight="650" fill="#153738">多格式解析</text>
-<text x="300" y="622" font-size="18" font-weight="450" fill="#486766">提取文本、表格与图元</text>
-<text x="578" y="587" font-size="24" font-weight="650" fill="#153738">复核与索引</text>
-<text x="578" y="622" font-size="18" font-weight="450" fill="#486766">审核内容，按条件建索引</text>
-<path d="M231 599h46" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<path d="M514 599h43" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<path d="M764 546v-60" stroke="#477d76" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" marker-end="url(#arrow)"/>
-<text x="782" y="519" font-size="17" font-weight="500" fill="#176958">检索已索引内容</text>
-<path d="M918 566v66" stroke="#bfd2c6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<text x="948" y="587" font-size="24" font-weight="650" fill="#153738">数据治理</text>
-<text x="948" y="622" font-size="18" font-weight="450" fill="#486766">字段、权威来源与尺寸复核</text>
-<path d="M46 700H1235" stroke="#cbd9d2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-<text x="46" y="747" font-size="21" font-weight="650" fill="#176958">基础服务</text>
-<text x="219" y="748" font-size="22" font-weight="650" fill="#153738">PostgreSQL</text>
-<text x="219" y="779" font-size="18" font-weight="450" fill="#486766">业务数据与运行证据</text>
-<text x="508" y="748" font-size="22" font-weight="650" fill="#153738">Qdrant</text>
-<text x="508" y="779" font-size="18" font-weight="450" fill="#486766">文档向量索引</text>
-<text x="755" y="748" font-size="22" font-weight="650" fill="#153738">文件存储</text>
-<text x="755" y="779" font-size="18" font-weight="450" fill="#486766">原件与解析产物</text>
-<text x="1014" y="748" font-size="22" font-weight="650" fill="#153738">模型服务</text>
-<text x="1014" y="779" font-size="18" font-weight="450" fill="#486766">生成与向量嵌入</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">DataMind Agent 系统架构</title>
+  <desc id="arch-desc">DataMind Agent 系统架构总览：从 Vue 3 工作台与 FastAPI 网关进入 Agent 意图分析与任务编排核心，按需分派至直接对话与澄清、只读 SQL 问数、工业规则核验、跨源证据图或文档证据问答，经数值与引用复检后输出自然语言回答、运行轨迹与证据星图，并可按需沉淀为 Wiki 知识图谱；下方展示插件化多格式摄取治理闭环与基础服务层。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace; }
+    </style>
+
+    <!-- Canvas background & ambient glows -->
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <radialGradient id="glow-blue" cx="35%" cy="36%" r="34%">
+      <stop offset="0%" stop-color="#dbeafe" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#dbeafe" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-emerald" cx="84%" cy="30%" r="28%">
+      <stop offset="0%" stop-color="#d1fae5" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#d1fae5" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle engineering dot grid -->
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#0f172a" fill-opacity="0.06"/>
+    </pattern>
+
+    <!-- Hero Agent card gradient -->
+    <linearGradient id="hero-grad" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="52%" stop-color="#172554"/>
+      <stop offset="100%" stop-color="#1e3a8a"/>
+    </linearGradient>
+
+    <!-- Verified Answer card gradient -->
+    <linearGradient id="answer-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ecfdf5"/>
+      <stop offset="100%" stop-color="#ffffff"/>
+    </linearGradient>
+
+    <!-- Brand badge gradient -->
+    <linearGradient id="brand-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+
+    <!-- Soft multi-layer elevation shadows -->
+    <filter id="shadow-card" x="-8%" y="-12%" width="116%" height="132%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.05"/>
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <filter id="shadow-sm" x="-6%" y="-12%" width="112%" height="130%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.05"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0f172a" flood-opacity="0.04"/>
+    </filter>
+    <filter id="shadow-hero" x="-10%" y="-10%" width="120%" height="126%">
+      <feDropShadow dx="0" dy="14" stdDeviation="22" flood-color="#1e3a8a" flood-opacity="0.24"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.14"/>
+    </filter>
+
+    <!-- Crisp arrow markers -->
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1.5 1.8 L8.2 5 L1.5 8.2" fill="none" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1.5 1.8 L8.2 5 L1.5 8.2" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1.5 1.8 L8.2 5 L1.5 8.2" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1.5 1.8 L8.2 5 L1.5 8.2" fill="none" stroke="#64748b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1.5 1.8 L8.2 5 L1.5 8.2" fill="none" stroke="#4f46e5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <!-- ==================== 0. CANVAS & AMBIENT BACKDROP ==================== -->
+  <rect x="0" y="0" width="1600" height="1040" fill="url(#bg-grad)"/>
+  <rect x="0" y="0" width="1600" height="1040" fill="url(#dot-grid)"/>
+  <rect x="0" y="0" width="1600" height="1040" fill="url(#glow-blue)"/>
+  <rect x="0" y="0" width="1600" height="1040" fill="url(#glow-emerald)"/>
+
+  <!-- ==================== 1. HEADER ==================== -->
+  <!-- DataMind Tri-Node BrandMark -->
+  <g transform="translate(48, 36)">
+    <rect x="0" y="0" width="50" height="50" rx="14" fill="url(#brand-grad)" filter="url(#shadow-sm)"/>
+    <rect x="0.75" y="0.75" width="48.5" height="48.5" rx="13.25" fill="none" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.2"/>
+    <g transform="translate(10, 10) scale(1.25)">
+      <path d="M12 4.5 L19 17.2 H5 L12 4.5 Z" fill="none" stroke="#ffffff" stroke-width="1.75" stroke-linejoin="round" opacity="0.92"/>
+      <path d="M12 4.5 V12.7 M19 17.2 L12 12.7 M5 17.2 L12 12.7" fill="none" stroke="#ffffff" stroke-width="1.35" stroke-linecap="round" opacity="0.6"/>
+      <circle cx="12" cy="4.5" r="2" fill="#ffffff"/>
+      <circle cx="19" cy="17.2" r="2" fill="#ffffff"/>
+      <circle cx="5" cy="17.2" r="2" fill="#ffffff"/>
+      <circle cx="12" cy="12.7" r="2.2" fill="#93c5fd"/>
+    </g>
+  </g>
+
+  <text x="114" y="62" class="sans" font-size="29" font-weight="750" fill="#0f172a" letter-spacing="-0.4">DataMind <tspan fill="#1d4ed8">Agent</tspan></text>
+  <line x1="358" y1="39" x2="358" y2="66" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="376" y="61" class="sans" font-size="21" font-weight="600" fill="#334155">系统架构总览</text>
+  <text x="114" y="88" class="sans" font-size="14.5" font-weight="450" fill="#64748b">面向企业文档与业务库的意图驱动 · 可解释问数与问答智能体</text>
+
+  <!-- Right architectural principle pills -->
+  <g transform="translate(1018, 44)">
+    <rect x="0" y="0" width="154" height="34" rx="17" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" filter="url(#shadow-sm)"/>
+    <circle cx="18" cy="17" r="4.5" fill="#2563eb"/>
+    <text x="30" y="22" class="sans" font-size="13.5" font-weight="600" fill="#1e293b">先判意图再调工具</text>
+
+    <rect x="168" y="0" width="168" height="34" rx="17" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" filter="url(#shadow-sm)"/>
+    <circle cx="186" cy="17" r="4.5" fill="#059669"/>
+    <text x="198" y="22" class="sans" font-size="13.5" font-weight="600" fill="#1e293b">只读门禁与数值复检</text>
+
+    <rect x="350" y="0" width="184" height="34" rx="17" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" filter="url(#shadow-sm)"/>
+    <circle cx="368" cy="17" r="4.5" fill="#7c3aed"/>
+    <text x="380" y="22" class="sans" font-size="13.5" font-weight="600" fill="#1e293b">全链路溯源与诚实拒答</text>
+  </g>
+
+  <line x1="48" y1="112" x2="1552" y2="112" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <!-- ==================== 2. SECTION HEADERS (MAIN FLOW) ==================== -->
+  <!-- 01 -->
+  <g transform="translate(48, 134)">
+    <rect x="0" y="0" width="24" height="20" rx="6" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="12" y="14" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#1d4ed8">01</text>
+    <text x="33" y="15" class="sans" font-size="14" font-weight="700" fill="#334155">交互与接入层</text>
+  </g>
+  <!-- 02 -->
+  <g transform="translate(342, 134)">
+    <rect x="0" y="0" width="24" height="20" rx="6" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="12" y="14" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#1d4ed8">02</text>
+    <text x="33" y="15" class="sans" font-size="14" font-weight="700" fill="#334155">意图决策与编排核心</text>
+  </g>
+  <!-- 03 -->
+  <g transform="translate(694, 134)">
+    <rect x="0" y="0" width="24" height="20" rx="6" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="12" y="14" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#1d4ed8">03</text>
+    <text x="33" y="15" class="sans" font-size="14" font-weight="700" fill="#334155">执行路径与受控工具</text>
+  </g>
+  <!-- 04 -->
+  <g transform="translate(1178, 134)">
+    <rect x="0" y="0" width="24" height="20" rx="6" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <text x="12" y="14" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#059669">04</text>
+    <text x="33" y="15" class="sans" font-size="14" font-weight="700" fill="#334155">核验输出与知识沉淀</text>
+  </g>
+
+  <!-- ==================== 3. MAIN FLOW CONNECTORS (BEHIND CARDS) ==================== -->
+  <!-- Col 1 -> Col 2 -->
+  <path d="M 294 378 C 314 378, 318 378, 336 378" fill="none" stroke="#2563eb" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+
+  <!-- Col 2 -> Col 3 (5 smooth cubic Bezier branches from x=644, y=378 to x=688) -->
+  <!-- Branch 1: Direct / Clarify (dashed sky-blue fast path) -->
+  <path d="M 644 334 C 668 334, 664 206, 688 206" fill="none" stroke="#0284c7" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow-sky)"/>
+  <!-- Branch 2: SQL -->
+  <path d="M 644 356 C 668 356, 666 292, 688 292" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <!-- Branch 3: Industrial -->
+  <path d="M 644 378 C 666 378, 666 378, 688 378" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <!-- Branch 4: Cross-Source -->
+  <path d="M 644 400 C 668 400, 666 464, 688 464" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <!-- Branch 5: RAG -->
+  <path d="M 644 422 C 668 422, 664 550, 688 550" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- Col 3 -> Col 4: fast-path dashed curve + clean unified collector bus (x=1150) -->
+  <!-- Direct/Clarify -> Natural Answer (dashed sky fast path) -->
+  <path d="M 1126 206 L 1170 206" fill="none" stroke="#0284c7" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow-sky)"/>
+  <!-- Four tool paths -> unified vertical collector rail at x=1150 -->
+  <path d="M 1126 292 H 1140 Q 1150 292 1150 302 V 540 Q 1150 550 1140 550 H 1126" fill="none" stroke="#64748b" stroke-width="1.9"/>
+  <path d="M 1126 378 H 1150" fill="none" stroke="#64748b" stroke-width="1.9"/>
+  <path d="M 1126 464 H 1150" fill="none" stroke="#64748b" stroke-width="1.9"/>
+  <!-- Collector rail exits: upper -> Verified Natural Answer, lower -> Trace & Evidence Graph -->
+  <path d="M 1150 302 V 270 Q 1150 260 1160 260 H 1170" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+  <path d="M 1150 378 H 1170" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow-blue)"/>
+
+  <!-- Vertical connectors inside Col 4 -->
+  <path d="M 1365 302 L 1365 326" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+  <path d="M 1365 446 L 1365 470" fill="none" stroke="#4f46e5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+  <rect x="1377" y="447" width="66" height="20" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+  <text x="1410" y="461" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#4338ca">按需整理</text>
+
+  <!-- Upward connector: Ingestion Index (Band 1) -> RAG (Col 3 bottom) - ZERO CROSSINGS! -->
+  <path d="M 920 694 L 920 594" fill="none" stroke="#059669" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  <rect x="932" y="608" width="124" height="24" rx="12" fill="#ecfdf5" stroke="#a7f3d0" filter="url(#shadow-sm)"/>
+  <text x="994" y="624" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#047857">检索已审批索引</text>
+
+  <!-- ==================== 4. COLUMN 1: 交互与接入层 ==================== -->
+  <rect x="48" y="168" width="246" height="420" rx="20" fill="#f8fafc" fill-opacity="0.88" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <!-- Card 1A: Vue 3 工作台 -->
+  <g transform="translate(64, 184)">
+    <rect x="0" y="0" width="214" height="178" rx="15" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-card)"/>
+    <!-- Icon -->
+    <rect x="16" y="16" width="38" height="38" rx="10" fill="#eff6ff" stroke="#dbeafe"/>
+    <g transform="translate(25, 25)" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="1" y="2" width="18" height="13" rx="2.5"/>
+      <path d="M7 18 H13 M10 15 V18"/>
+      <path d="M5 7 H9 M5 10.5 H14" opacity="0.7"/>
+    </g>
+    <text x="64" y="34" class="sans" font-size="17" font-weight="700" fill="#0f172a">Vue 3 工作台</text>
+    <text x="64" y="52" class="sans" font-size="12" font-weight="450" fill="#64748b">对话·证据·治理·Wiki</text>
+    <line x1="16" y1="68" x2="198" y2="68" stroke="#f1f5f9" stroke-width="1.2"/>
+    <!-- Feature chips -->
+    <rect x="16" y="80" width="182" height="24" rx="7" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <circle cx="28" cy="92" r="3" fill="#2563eb"/>
+    <text x="38" y="96" class="sans" font-size="12" font-weight="500" fill="#334155">SSE 实时草稿与执行轨迹</text>
+
+    <rect x="16" y="110" width="182" height="24" rx="7" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <circle cx="28" cy="122" r="3" fill="#059669"/>
+    <text x="38" y="126" class="sans" font-size="12" font-weight="500" fill="#334155">多轮 History 与一键补槽</text>
+
+    <rect x="16" y="140" width="182" height="24" rx="7" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <circle cx="28" cy="152" r="3" fill="#7c3aed"/>
+    <text x="38" y="156" class="sans" font-size="12" font-weight="500" fill="#334155">并排证据星链与原页定位</text>
+  </g>
+
+  <!-- Vertical link between Vue & FastAPI -->
+  <path d="M 171 362 L 171 392" fill="none" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+
+  <!-- Card 1B: FastAPI 网关 -->
+  <g transform="translate(64, 396)">
+    <rect x="0" y="0" width="214" height="176" rx="15" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-card)"/>
+    <rect x="16" y="16" width="38" height="38" rx="10" fill="#eef2ff" stroke="#e0e7ff"/>
+    <g transform="translate(25, 25)" fill="none" stroke="#4338ca" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 1.5 L17 4.5 V9.5 C17 14 14 17.5 10 19 C6 17.5 3 14 3 9.5 V4.5 L10 1.5 Z"/>
+      <path d="M7.2 10.2 L9.2 12.2 L13.2 8.2"/>
+    </g>
+    <text x="64" y="34" class="sans" font-size="17" font-weight="700" fill="#0f172a">FastAPI 网关</text>
+    <text x="64" y="52" class="sans" font-size="12.5" font-weight="450" fill="#64748b">鉴权 · 路由 · 流式接口</text>
+    <line x1="16" y1="68" x2="198" y2="68" stroke="#f1f5f9" stroke-width="1.2"/>
+
+    <rect x="16" y="80" width="182" height="24" rx="7" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <circle cx="28" cy="92" r="3" fill="#4338ca"/>
+    <text x="38" y="96" class="sans" font-size="12" font-weight="500" fill="#334155">默认拒绝鉴权 · CSRF / 同源</text>
+
+    <rect x="16" y="110" width="182" height="24" rx="7" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <circle cx="28" cy="122" r="3" fill="#2563eb"/>
+    <text x="38" y="126" class="mono" font-size="11.5" font-weight="600" fill="#334155">/v1/chat · /stream</text>
+
+    <rect x="16" y="140" width="182" height="24" rx="7" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <circle cx="28" cy="152" r="3" fill="#64748b"/>
+    <text x="38" y="156" class="sans" font-size="12" font-weight="500" fill="#334155">会话分组 · 运行与证据回放</text>
+  </g>
+
+  <!-- ==================== 5. COLUMN 2: HERO AGENT ORCHESTRATOR ==================== -->
+  <g transform="translate(342, 168)">
+    <rect x="0" y="0" width="302" height="420" rx="22" fill="url(#hero-grad)" filter="url(#shadow-hero)"/>
+    <rect x="0.75" y="0.75" width="300.5" height="418.5" rx="21.25" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1.2"/>
+
+    <!-- Hero top header -->
+    <rect x="20" y="20" width="42" height="42" rx="12" fill="#2563eb" fill-opacity="0.32" stroke="#60a5fa" stroke-opacity="0.45"/>
+    <g transform="translate(31, 31)" fill="none" stroke="#93c5fd" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="4" cy="4" r="2.2" fill="#93c5fd"/>
+      <circle cx="16" cy="10" r="2.2" fill="#60a5fa"/>
+      <circle cx="4" cy="16" r="2.2" fill="#93c5fd"/>
+      <path d="M6 5 L14 9 M6 15 L14 11"/>
+    </g>
+    <text x="74" y="39" class="sans" font-size="19" font-weight="750" fill="#ffffff">Agent 编排核心</text>
+    <text x="74" y="58" class="mono" font-size="11.5" font-weight="500" fill="#93c5fd">datamind/agent.py</text>
+
+    <rect x="220" y="22" width="62" height="22" rx="11" fill="#38bdf8" fill-opacity="0.2" stroke="#7dd3fc" stroke-opacity="0.4"/>
+    <text x="251" y="37" text-anchor="middle" class="sans" font-size="11" font-weight="650" fill="#bae6fd">编排中枢</text>
+
+    <!-- Stage 1: Intent Analysis -->
+    <rect x="18" y="82" width="266" height="96" rx="14" fill="#ffffff" fill-opacity="0.09" stroke="#60a5fa" stroke-opacity="0.45" stroke-width="1.2"/>
+    <rect x="30" y="92" width="106" height="20" rx="6" fill="#2563eb" fill-opacity="0.45"/>
+    <text x="83" y="106" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#dbeafe">intent.analyzed</text>
+    <text x="30" y="131" class="sans" font-size="15.5" font-weight="700" fill="#ffffff">① 意图分析与工具决策</text>
+    <text x="30" y="150" class="sans" font-size="12.5" font-weight="400" fill="#cbd5e1">先判断意图再决定是否调用工具</text>
+    <text x="30" y="167" class="sans" font-size="11.5" font-weight="400" fill="#93c5fd">直接对话 · 追问澄清 · 数据/文档工具</text>
+
+    <!-- Connector dot -->
+    <path d="M 151 178 L 151 194" stroke="#60a5fa" stroke-opacity="0.65" stroke-width="1.6"/>
+    <circle cx="151" cy="186" r="2.5" fill="#7dd3fc"/>
+
+    <!-- Stage 2: Multi-turn Frame & Scope Gate -->
+    <rect x="18" y="194" width="266" height="96" rx="14" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/>
+    <rect x="30" y="204" width="118" height="20" rx="6" fill="#ffffff" fill-opacity="0.12"/>
+    <text x="89" y="218" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#e2e8f0">frame + scope</text>
+    <text x="30" y="243" class="sans" font-size="15.5" font-weight="700" fill="#ffffff">② 多轮解析与范围门禁</text>
+    <text x="30" y="262" class="sans" font-size="12.5" font-weight="400" fill="#cbd5e1">客户端历史防注入隔离与指代解析</text>
+    <text x="30" y="279" class="sans" font-size="11.5" font-weight="400" fill="#94a3b8">数据源 / 集合 / 文件白名单 · 权限不继承</text>
+
+    <!-- Connector dot -->
+    <path d="M 151 290 L 151 306" stroke="#60a5fa" stroke-opacity="0.65" stroke-width="1.6"/>
+    <circle cx="151" cy="298" r="2.5" fill="#7dd3fc"/>
+
+    <!-- Stage 3: TaskPlan & V-CAR -->
+    <rect x="18" y="306" width="266" height="96" rx="14" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/>
+    <rect x="30" y="316" width="124" height="20" rx="6" fill="#ffffff" fill-opacity="0.12"/>
+    <text x="92" y="330" text-anchor="middle" class="mono" font-size="10.5" font-weight="600" fill="#e2e8f0">V-CAR + budget</text>
+    <text x="30" y="355" class="sans" font-size="15.5" font-weight="700" fill="#ffffff">③ 执行计划与预算控制</text>
+    <text x="30" y="374" class="sans" font-size="12.5" font-weight="400" fill="#cbd5e1">受限修复重试 · 推理预算自适应</text>
+    <text x="30" y="391" class="sans" font-size="11.5" font-weight="400" fill="#94a3b8">逐步落库 Trace · 失败与缺口显式暴露</text>
+  </g>
+
+  <!-- ==================== 6. COLUMN 3: 五条执行路径与受控工具 ==================== -->
+  <!-- Card 3.1: Direct Chat / Clarify (y = 168..244, center 206) -->
+  <g transform="translate(694, 168)">
+    <rect x="0" y="0" width="432" height="76" rx="14" fill="#ffffff" stroke="#bae6fd" stroke-width="1.2" filter="url(#shadow-card)"/>
+    <rect x="0" y="14" width="4" height="48" rx="2" fill="#0284c7"/>
+    <rect x="16" y="18" width="40" height="40" rx="11" fill="#f0f9ff" stroke="#bae6fd"/>
+    <g transform="translate(26, 28)" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18 10 C18 14.2 14.4 17.5 10 17.5 C8.5 17.5 7.1 17.1 5.9 16.4 L2 17.5 L3.1 13.8 C2.4 12.6 2 11.4 2 10 C2 5.8 5.6 2.5 10 2.5 C14.4 2.5 18 5.8 18 10 Z"/>
+      <circle cx="7" cy="10" r="0.8" fill="#0284c7"/>
+      <circle cx="10" cy="10" r="0.8" fill="#0284c7"/>
+      <circle cx="13" cy="10" r="0.8" fill="#0284c7"/>
+    </g>
+    <text x="70" y="35" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">直接对话与追问澄清</text>
+    <rect x="334" y="16" width="84" height="22" rx="11" fill="#f0f9ff" stroke="#bae6fd"/>
+    <text x="376" y="31" text-anchor="middle" class="sans" font-size="11.5" font-weight="650" fill="#0369a1">无需调工具</text>
+    <text x="70" y="57" class="sans" font-size="13" font-weight="450" fill="#475569">日常寒暄 · 能力介绍 · 概念解释 · 缺项温和补槽</text>
+  </g>
+
+  <!-- Card 3.2: Structured SQL (y = 254..330, center 292) -->
+  <g transform="translate(694, 254)">
+    <rect x="0" y="0" width="432" height="76" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-card)"/>
+    <rect x="0" y="14" width="4" height="48" rx="2" fill="#1d4ed8"/>
+    <rect x="16" y="18" width="40" height="40" rx="11" fill="#eff6ff" stroke="#bfdbfe"/>
+    <g transform="translate(26, 28)" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="10" cy="4.5" rx="7" ry="2.8"/>
+      <path d="M3 4.5 V10 C3 11.5 6.1 12.8 10 12.8 C13.9 12.8 17 11.5 17 10 V4.5"/>
+      <path d="M3 10 V15.5 C3 17 6.1 18.3 10 18.3 C13.9 18.3 17 17 17 15.5 V10"/>
+    </g>
+    <text x="70" y="35" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">结构化问数引擎</text>
+    <rect x="334" y="16" width="84" height="22" rx="11" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="376" y="31" text-anchor="middle" class="sans" font-size="11.5" font-weight="650" fill="#1d4ed8">只读 SQL</text>
+    <text x="70" y="57" class="sans" font-size="13" font-weight="450" fill="#475569">Schema 召回 · AST 列权限门禁 · 指标口径校验与执行</text>
+  </g>
+
+  <!-- Card 3.3: Industrial Rules (y = 340..416, center 378) -->
+  <g transform="translate(694, 340)">
+    <rect x="0" y="0" width="432" height="76" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-card)"/>
+    <rect x="0" y="14" width="4" height="48" rx="2" fill="#d97706"/>
+    <rect x="16" y="18" width="40" height="40" rx="11" fill="#fffbeb" stroke="#fde68a"/>
+    <g transform="translate(26, 28)" fill="none" stroke="#b45309" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 2 L17.5 6.2 V13.8 L10 18 L2.5 13.8 V6.2 Z"/>
+      <path d="M7 10.2 L9.2 12.4 L13.5 8"/>
+    </g>
+    <text x="70" y="35" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">工业规则核验</text>
+    <rect x="334" y="16" width="84" height="22" rx="11" fill="#fffbeb" stroke="#fde68a"/>
+    <text x="376" y="31" text-anchor="middle" class="sans" font-size="11.5" font-weight="650" fill="#b45309">确定性规则</text>
+    <text x="70" y="57" class="sans" font-size="13" font-weight="450" fill="#475569">生产记录 × 质检报告 · 单位换算 · 版本与温度超限核查</text>
+  </g>
+
+  <!-- Card 3.4: Cross-Source Evidence Graph (y = 426..502, center 464) -->
+  <g transform="translate(694, 426)">
+    <rect x="0" y="0" width="432" height="76" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-card)"/>
+    <rect x="0" y="14" width="4" height="48" rx="2" fill="#7c3aed"/>
+    <rect x="16" y="18" width="40" height="40" rx="11" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <g transform="translate(26, 28)" fill="none" stroke="#6d28d9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="4.5" cy="5.5" r="2.5"/>
+      <circle cx="15.5" cy="5.5" r="2.5"/>
+      <circle cx="10" cy="15.5" r="2.5"/>
+      <path d="M6.8 6.8 L13.2 6.8 M5.8 7.8 L8.8 13.2 M14.2 7.8 L11.2 13.2"/>
+    </g>
+    <text x="70" y="35" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">跨源证据图比对</text>
+    <rect x="334" y="16" width="84" height="22" rx="11" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <text x="376" y="31" text-anchor="middle" class="sans" font-size="11.5" font-weight="650" fill="#6d28d9">冲突双值并陈</text>
+    <text x="70" y="57" class="sans" font-size="13" font-weight="450" fill="#475569">库 × 文档实体绑定 · 保留冲突双方原值 · 人工权威裁决</text>
+  </g>
+
+  <!-- Card 3.5: Grounded Document RAG (y = 512..588, center 550) -->
+  <g transform="translate(694, 512)">
+    <rect x="0" y="0" width="432" height="76" rx="14" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.2" filter="url(#shadow-card)"/>
+    <rect x="0" y="14" width="4" height="48" rx="2" fill="#059669"/>
+    <rect x="16" y="18" width="40" height="40" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <g transform="translate(26, 28)" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 2 H12 L16 6 V17.5 A1.5 1.5 0 0 1 14.5 19 H5 A1.5 1.5 0 0 1 3.5 17.5 V3.5 A1.5 1.5 0 0 1 5 2 Z"/>
+      <path d="M12 2 V6 H16 M6.5 10 H13 M6.5 13.5 H11"/>
+    </g>
+    <text x="70" y="35" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">文档证据问答（RAG）</text>
+    <rect x="334" y="16" width="84" height="22" rx="11" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <text x="376" y="31" text-anchor="middle" class="sans" font-size="11.5" font-weight="650" fill="#047857">混合检索</text>
+    <text x="70" y="57" class="sans" font-size="13" font-weight="450" fill="#475569">RRF 召回 · 逐字引用与数值校验 · 多文件与 OCR 保护</text>
+  </g>
+
+  <!-- ==================== 7. COLUMN 4: 核验输出与知识沉淀 ==================== -->
+  <!-- Card 4.1: Verified Natural Language Answer (y = 168..302, height 134) -->
+  <g transform="translate(1178, 168)">
+    <rect x="0" y="0" width="374" height="134" rx="16" fill="url(#answer-grad)" stroke="#86efac" stroke-width="1.3" filter="url(#shadow-card)"/>
+    <rect x="18" y="16" width="40" height="40" rx="11" fill="#dcfce7" stroke="#86efac"/>
+    <g transform="translate(28, 26)" fill="none" stroke="#15803d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10" cy="10" r="8"/>
+      <path d="M6.8 10.2 L9.1 12.5 L13.8 7.8"/>
+    </g>
+    <text x="70" y="34" class="sans" font-size="17" font-weight="750" fill="#0f172a">自然语言回答与复检</text>
+    <text x="70" y="52" class="sans" font-size="12.5" font-weight="500" fill="#15803d">数值与引用角标复核 · 证据不足诚实拒答</text>
+    <line x1="18" y1="68" x2="356" y2="68" stroke="#dcfce7" stroke-width="1.2"/>
+    <text x="18" y="91" class="sans" font-size="13" font-weight="500" fill="#334155">· 基于已验证数据行 / 原文要点自然表达，告别模板腔</text>
+    <text x="18" y="114" class="sans" font-size="13" font-weight="500" fill="#334155">· SSE 逐字草稿预览，终态核验后精准落定可点击 <tspan class="mono" font-weight="700" fill="#1d4ed8">[n]</tspan></text>
+  </g>
+
+  <!-- Card 4.2: Run Trace & Evidence Graph (y = 330..446, height 116) -->
+  <g transform="translate(1178, 330)">
+    <rect x="0" y="0" width="374" height="116" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2" filter="url(#shadow-card)"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+    <g transform="translate(27, 27)" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 4 H17 M3 10 H12 M3 16 H15"/>
+      <circle cx="16.5" cy="10" r="2.2" fill="#eff6ff"/>
+    </g>
+    <text x="68" y="35" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">运行轨迹与证据星图</text>
+    <text x="68" y="53" class="sans" font-size="12.5" font-weight="450" fill="#64748b">完整留痕 · 可回放 · 可审计</text>
+    <text x="18" y="81" class="sans" font-size="13" font-weight="450" fill="#475569">持久化每步决策事件、SQL 列级血缘、数据快照</text>
+    <text x="18" y="101" class="sans" font-size="13" font-weight="450" fill="#475569">与文档页码/坐标定位，支持在星链中一键定位核对</text>
+  </g>
+
+  <!-- Card 4.3: Wiki Knowledge Graph (y = 474..588, height 114) -->
+  <g transform="translate(1178, 474)">
+    <rect x="0" y="0" width="374" height="114" rx="16" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.2" filter="url(#shadow-card)"/>
+    <rect x="18" y="18" width="38" height="38" rx="10" fill="#eef2ff" stroke="#c7d2fe"/>
+    <g transform="translate(27, 27)" fill="none" stroke="#4338ca" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10" cy="10" r="2.5" fill="#4338ca"/>
+      <circle cx="3.5" cy="4.5" r="2"/>
+      <circle cx="16.5" cy="4.5" r="2"/>
+      <circle cx="4" cy="16" r="2"/>
+      <circle cx="16.5" cy="15.5" r="2"/>
+      <path d="M5.2 5.8 L8.2 8.4 M14.8 5.8 L11.8 8.4 M5.6 14.6 L8.2 11.6 M14.8 14.3 L11.8 11.6"/>
+    </g>
+    <text x="68" y="35" class="sans" font-size="16.5" font-weight="700" fill="#0f172a">Wiki 知识图谱</text>
+    <text x="68" y="53" class="sans" font-size="12.5" font-weight="450" fill="#4338ca">沉淀可复用企业知识资产</text>
+    <text x="18" y="81" class="sans" font-size="13" font-weight="450" fill="#475569">问答证据整理为候选词条，不可变版本与审阅发布</text>
+    <text x="18" y="101" class="sans" font-size="13" font-weight="450" fill="#475569">力导向关系图谱、证据深链与来源换版失效提醒</text>
+  </g>
+
+  <!-- ==================== 8. BAND 1: 摄取解析与数据治理 ==================== -->
+  <rect x="48" y="644" width="1504" height="182" rx="20" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <!-- Band 1 Header -->
+  <g transform="translate(70, 660)">
+    <rect x="0" y="0" width="24" height="20" rx="6" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <text x="12" y="14" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#059669">05</text>
+    <text x="33" y="15" class="sans" font-size="14" font-weight="700" fill="#334155">非结构化文件摄取与数据治理闭环</text>
+
+    <rect x="1264" y="-2" width="90" height="24" rx="12" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="1309" y="14" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#475569">插件化解析</text>
+    <rect x="1364" y="-2" width="96" height="24" rx="12" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <text x="1412" y="14" text-anchor="middle" class="sans" font-size="11.5" font-weight="600" fill="#047857">审批后可检索</text>
+  </g>
+
+  <!-- Ingestion Card 1: Upload & Queue -->
+  <g transform="translate(70, 694)">
+    <rect x="0" y="0" width="286" height="112" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-sm)"/>
+    <rect x="16" y="16" width="36" height="36" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+    <g transform="translate(24, 24)" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 15 V4 M5.5 8.5 L10 4 L14.5 8.5"/>
+      <path d="M3 16.5 V17.5 A1.5 1.5 0 0 0 4.5 19 H15.5 A1.5 1.5 0 0 0 17 17.5 V16.5"/>
+    </g>
+    <text x="64" y="33" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">文件摄取与队列</text>
+    <text x="64" y="50" class="sans" font-size="12" font-weight="450" fill="#64748b">原件哈希存证 · 异步任务</text>
+    <text x="16" y="78" class="sans" font-size="12.5" font-weight="450" fill="#475569">支持 PDF / Office / DXF / 图片 / JSON</text>
+    <text x="16" y="97" class="sans" font-size="12" font-weight="450" fill="#64748b">媒体类型探测 · 版本登记 · 断点续跑</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <path d="M 356 750 L 404 750" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <!-- Ingestion Card 2: Plugin Multi-format Parsing -->
+  <g transform="translate(410, 694)">
+    <rect x="0" y="0" width="308" height="112" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-sm)"/>
+    <rect x="16" y="16" width="36" height="36" rx="10" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <g transform="translate(24, 24)" fill="none" stroke="#6d28d9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.5"/>
+      <rect x="11" y="2.5" width="6.5" height="6.5" rx="1.5"/>
+      <rect x="2.5" y="11" width="6.5" height="6.5" rx="1.5"/>
+      <path d="M14.2 11 V17.5 M11 14.2 H17.5"/>
+    </g>
+    <text x="64" y="33" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">插件化多格式解析</text>
+    <text x="64" y="50" class="sans" font-size="12" font-weight="450" fill="#64748b">统一解析契约（块 · 定位 · 关系）</text>
+    <text x="16" y="78" class="sans" font-size="12.5" font-weight="450" fill="#475569">原生提取 · 扫描 OCR · 公式识别 · 图元</text>
+    <text x="16" y="97" class="sans" font-size="12" font-weight="450" fill="#64748b">复杂度评估与处理缺口诚实上报</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <path d="M 718 750 L 766 750" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- Ingestion Card 3: Review & Indexing (x=772..1068, center x=920 aligns with upward arrow!) -->
+  <g transform="translate(772, 694)">
+    <rect x="0" y="0" width="296" height="112" rx="14" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.2" filter="url(#shadow-sm)"/>
+    <rect x="16" y="16" width="36" height="36" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <g transform="translate(24, 24)" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="9" cy="9" r="6"/>
+      <path d="M13.5 13.5 L18 18"/>
+      <path d="M6.8 9 L8.3 10.5 L11.5 7.5"/>
+    </g>
+    <text x="64" y="33" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">复核审批与向量索引</text>
+    <text x="64" y="50" class="sans" font-size="12" font-weight="450" fill="#047857">切片入库 · 向量嵌入 · 权限可见</text>
+    <text x="16" y="78" class="sans" font-size="12.5" font-weight="450" fill="#475569">解析波次建切片与向量，审批后放行</text>
+    <text x="16" y="97" class="sans" font-size="12" font-weight="450" fill="#64748b">私有 PDF 快照独立隔离发布与检索</text>
+  </g>
+
+  <!-- Vertical separator between Ingestion and Governance -->
+  <line x1="1102" y1="704" x2="1102" y2="796" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="4 4"/>
+
+  <!-- Governance Card -->
+  <g transform="translate(1130, 694)">
+    <rect x="0" y="0" width="400" height="112" rx="14" fill="#ffffff" stroke="#fde68a" stroke-width="1.2" filter="url(#shadow-sm)"/>
+    <rect x="16" y="16" width="36" height="36" rx="10" fill="#fffbeb" stroke="#fde68a"/>
+    <g transform="translate(24, 24)" fill="none" stroke="#b45309" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="14" height="15" rx="2"/>
+      <path d="M7 1.5 V4.5 M13 1.5 V4.5 M6.5 9.5 L8.5 11.5 L13.5 7.5 M6.5 14.5 H13.5"/>
+    </g>
+    <text x="64" y="33" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">数据治理与人工复核台</text>
+    <text x="64" y="50" class="sans" font-size="12" font-weight="450" fill="#b45309">高风险结论与权威裁决由人把关</text>
+
+    <!-- 4 clean governance tags -->
+    <rect x="16" y="62" width="180" height="20" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <text x="106" y="76" text-anchor="middle" class="sans" font-size="11.5" font-weight="550" fill="#334155">字段抽取复核与审批</text>
+
+    <rect x="204" y="62" width="180" height="20" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <text x="294" y="76" text-anchor="middle" class="sans" font-size="11.5" font-weight="550" fill="#334155">来源权威规则登记</text>
+
+    <rect x="16" y="86" width="180" height="20" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <text x="106" y="100" text-anchor="middle" class="sans" font-size="11.5" font-weight="550" fill="#334155">CAD 图纸实体关联复核</text>
+
+    <rect x="204" y="86" width="180" height="20" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="0.9"/>
+    <text x="294" y="100" text-anchor="middle" class="sans" font-size="11.5" font-weight="550" fill="#334155">工程尺寸比对与核验</text>
+  </g>
+
+  <!-- ==================== 9. BAND 2: 基础设施与模型服务层 ==================== -->
+  <rect x="48" y="852" width="1504" height="148" rx="20" fill="#f1f5f9" fill-opacity="0.82" stroke="#e2e8f0" stroke-width="1.2"/>
+
+  <g transform="translate(70, 868)">
+    <rect x="0" y="0" width="24" height="20" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="12" y="14" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#334155">06</text>
+    <text x="33" y="15" class="sans" font-size="14" font-weight="700" fill="#334155">基础设施与模型服务层</text>
+  </g>
+
+  <!-- Infra 1: PostgreSQL -->
+  <g transform="translate(70, 900)">
+    <rect x="0" y="0" width="348" height="82" rx="13" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-sm)"/>
+    <rect x="16" y="21" width="40" height="40" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+    <g transform="translate(26, 31)" fill="none" stroke="#1d4ed8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="10" cy="4.5" rx="7" ry="2.8"/>
+      <path d="M3 4.5 V10 C3 11.5 6.1 12.8 10 12.8 C13.9 12.8 17 11.5 17 10 V4.5"/>
+      <path d="M3 10 V15.5 C3 17 6.1 18.3 10 18.3 C13.9 18.3 17 17 17 15.5 V10"/>
+    </g>
+    <text x="68" y="39" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">PostgreSQL 16</text>
+    <text x="68" y="60" class="sans" font-size="12.5" font-weight="450" fill="#475569">只读业务库 · 元数据 · 轨迹与证据图</text>
+  </g>
+
+  <!-- Infra 2: Qdrant -->
+  <g transform="translate(440, 900)">
+    <rect x="0" y="0" width="348" height="82" rx="13" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-sm)"/>
+    <rect x="16" y="21" width="40" height="40" rx="10" fill="#f5f3ff" stroke="#ddd6fe"/>
+    <g transform="translate(26, 31)" fill="none" stroke="#6d28d9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="10,2 18,6.5 10,11 2,6.5"/>
+      <polyline points="2,10.5 10,15 18,10.5"/>
+      <polyline points="2,14.5 10,19 18,14.5"/>
+    </g>
+    <text x="68" y="39" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">Qdrant 向量引擎</text>
+    <text x="68" y="60" class="sans" font-size="12.5" font-weight="450" fill="#475569">公开知识库与私有 PDF 向量隔离索引</text>
+  </g>
+
+  <!-- Infra 3: Object / File Storage -->
+  <g transform="translate(810, 900)">
+    <rect x="0" y="0" width="348" height="82" rx="13" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-sm)"/>
+    <rect x="16" y="21" width="40" height="40" rx="10" fill="#ecfdf5" stroke="#a7f3d0"/>
+    <g transform="translate(26, 31)" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2.5 5.5 A2 2 0 0 1 4.5 3.5 H8.5 L10.5 5.5 H15.5 A2 2 0 0 1 17.5 7.5 V15.5 A2 2 0 0 1 15.5 17.5 H4.5 A2 2 0 0 1 2.5 15.5 Z"/>
+    </g>
+    <text x="68" y="39" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">文件与产物存储</text>
+    <text x="68" y="60" class="sans" font-size="12.5" font-weight="450" fill="#475569">原件哈希存证 · 页面预览图 · 解析产物</text>
+  </g>
+
+  <!-- Infra 4: LLM & Embedding Providers -->
+  <g transform="translate(1180, 900)">
+    <rect x="0" y="0" width="350" height="82" rx="13" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.1" filter="url(#shadow-sm)"/>
+    <rect x="16" y="21" width="40" height="40" rx="10" fill="#fffbeb" stroke="#fde68a"/>
+    <g transform="translate(26, 31)" fill="none" stroke="#b45309" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 2 L12.2 7.8 L18 10 L12.2 12.2 L10 18 L7.8 12.2 L2 10 L7.8 7.8 Z"/>
+    </g>
+    <text x="68" y="39" class="sans" font-size="15.5" font-weight="700" fill="#0f172a">模型与嵌入服务</text>
+    <text x="68" y="60" class="sans" font-size="12.5" font-weight="450" fill="#475569">OpenAI 兼容 / Anthropic · 推理预算自适应</text>
+  </g>
 </svg>
