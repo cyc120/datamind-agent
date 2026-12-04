@@ -43,7 +43,10 @@ ALIAS_CLEAR_RE = re.compile(r"无线降噪耳机|真无线耳机|智能手表|�
 #: 不猜测（宁可前端只显示原文，也不给一个编出来的槽位）。
 RULE_ANSWER_SLOT_PATTERNS = (
     (re.compile(r"销售额的统计时间范围"), "time_range"),
-    (re.compile(r"退款金额，还是退款笔数"), "metric"),
+    (re.compile(r"退款金额，还是退款笔数|销售额还是订单数"), "metric"),
+    (re.compile(r"按客户还是按订单"), "grain"),
+    (re.compile(r"哪一款产品"), "object_alias"),
+    (re.compile(r"当前生效版本还是历史版本"), "document_version"),
 )
 
 

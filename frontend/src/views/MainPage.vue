@@ -693,14 +693,14 @@ async function runInto(
 
   try {
     const final = await streamChat(body, (ev) => {
-      assistant.thinking!.push(ev)
-      // 逐字草稿：服务端发 `answer.delta` 才生效（现在还不发，所以今天的行为一点不变：
-      // 没有增量就没有草稿，正文仍然由下面的终态赋值）。见 chat/answerDraft.ts。
+      // 逐字草稿：服务端发 `answer.delta` 只更新草稿，不混进执行轨迹列表。见 chat/answerDraft.ts。
       const delta = deltaText(ev as { event_type?: string; output_summary?: { text_delta?: unknown } })
       if (delta) {
         const next = appendDraft(assistant.draft, delta)
         assistant.draft = next.text
         assistant.draftTruncated = next.truncated
+      } else if (ev.event_type !== 'answer.delta') {
+        assistant.thinking!.push(ev)
       }
       // run_id 在**第一个**事件里就有了：停止时也要能给出运行记录入口，
       // 否则用户主动中断后就再也找不到那次运行。

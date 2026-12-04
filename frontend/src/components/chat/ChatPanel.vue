@@ -131,6 +131,7 @@ const CHIPS: { label: string; category: string; icon: AppIconName; question: str
 
 const EVENT_LABEL: Record<string, string> = {
   'run.started': '开始运行',
+  'intent.analyzed': '意图分析与工具决策',
   'query.parsed': '理解问题',
   'plan.created': '生成执行计划',
   'tool.started': '调用工具',
@@ -140,6 +141,7 @@ const EVENT_LABEL: Record<string, string> = {
   'verification.passed': '验证通过',
   'verification.failed': '验证未通过',
   'evidence.attached': '证据已关联',
+  'answer.synthesized': '整理自然语言回答',
   'answer.completed': '生成答案',
   'answer.abstained': '证据不足，拒绝作答',
   'answer.clarification': '需要澄清',
@@ -150,13 +152,43 @@ const TOOL_LABEL: Record<string, string> = {
   nl2sql: 'SQL 生成',
   'knowledge.retrieve': '文档检索',
   'industrial.compare': '工业跨源核验',
+  'evidence_graph': '跨源证据图',
+  'llm.direct': '直接对话',
   postgresql: '只读数据库',
+}
+
+const ROUTE_LABEL: Record<string, string> = {
+  direct: '直接对话',
+  sql: 'SQL 问数',
+  rag: '文档检索',
+  industrial: '工业核验',
+  cross_source: '跨源核验',
+  clarify: '追问澄清',
 }
 
 function eventLabel(ev: TraceEvent): string {
   const base = EVENT_LABEL[ev.event_type] ?? ev.event_type
   if (ev.tool_name && TOOL_LABEL[ev.tool_name]) return `${base} · ${TOOL_LABEL[ev.tool_name]}`
   return base
+}
+
+/** 展示「意图分析与工具决策」等步骤的一句话说明，让用户直观看到为什么调或不调工具。 */
+function eventNote(ev: TraceEvent): string {
+  const out = ev.output_summary
+  if (!out || typeof out !== 'object') return ''
+  if (ev.event_type === 'intent.analyzed') {
+    const route = typeof out.route === 'string' ? out.route : ''
+    const needTool = out.need_tool === true
+    const routeName = ROUTE_LABEL[route] ?? route
+    const decision = needTool
+      ? `调用工具（${routeName || '自动'}）`
+      : route === 'clarify'
+        ? '先澄清条件'
+        : '无需调用工具'
+    const reason = typeof out.reason === 'string' ? out.reason.trim() : ''
+    return reason ? `${decision} · ${reason}` : decision
+  }
+  return ''
 }
 
 const isEmpty = computed(() => props.messages.length === 0)
@@ -1289,6 +1321,11 @@ function openDraft(m: ChatMessage): void {
                         >{{ traceMark(ev.status).glyph }}</span>
                         <span class="label">{{ eventLabel(ev) }}</span>
                         <span class="agent tabular-mono">{{ ev.agent_name }}</span>
+                        <span
+                          v-if="eventNote(ev)"
+                          class="step-note"
+                          data-testid="trace-step-note"
+                        >{{ eventNote(ev) }}</span>
                         <!-- 失败/警告步骤的错误码必须出现在那一步旁边（此前完全没渲染） -->
                         <code
                           v-if="traceErrorLine(ev.error_code)"
@@ -2545,6 +2582,13 @@ function openDraft(m: ChatMessage): void {
   border-radius: 5px;
   background: var(--color-panel);
   border: 1px solid var(--color-line);
+}
+.step-note {
+  flex-basis: 100%;
+  margin-left: 46px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--color-muted);
 }
 .thinking-line {
   display: inline-flex;
