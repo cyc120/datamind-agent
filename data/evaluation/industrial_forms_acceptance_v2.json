@@ -3,7 +3,7 @@
   "stage": "acceptance",
   "provenance": "Synthetic forms authored by the implementer; no independent factory data or blind benchmark.",
   "development_participation": false,
-  "source_file": "output/pdf/industrial_forms_acceptance_v2.pdf",
+  "source_file": "data/industrial_demo/industrial_forms_acceptance_v2.pdf",
   "cases": [
     {
       "case_id": "acceptance-native-1",

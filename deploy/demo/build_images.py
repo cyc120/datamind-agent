@@ -31,8 +31,6 @@ SKIP_DIR_NAMES = {
     "node_modules", ".venv", ".venv-formula", ".git", ".cache", "dist", ".vite",
 }
 SKIP_REL_PREFIXES = ("data/uploads", "data/object_store")
-# 评测样例引用的源 PDF 已迁入 data/industrial_demo/（随 APP_DIRS 一并打包）。
-EXTRA_FILES: tuple[str, ...] = ()
 
 
 def _ignore(_directory: str, names: list[str]) -> set[str]:
@@ -53,12 +51,6 @@ def prepare_context() -> None:
         shutil.copytree(source, app / name, ignore=_ignore)
     for name in APP_ROOT_FILES:
         shutil.copy2(ROOT / name, app / name)
-    for rel in EXTRA_FILES:
-        source = ROOT / rel
-        if source.is_file():
-            target = app / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
     for prefix in SKIP_REL_PREFIXES:
         shutil.rmtree(app / prefix, ignore_errors=True)
     cache = CONTEXT / "model_cache"

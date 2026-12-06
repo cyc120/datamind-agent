@@ -301,6 +301,25 @@ bash scripts/start_local.sh --background
 .venv/bin/python scripts/file_job_worker.py --watch --workers 2
 ```
 
-v1 首轮复现需使用 `data/evaluation/frozen/industrial_native_v1/manifest.json` 记录的 Git 基线；当前 v2 代码不能冒充旧冻结解析器。v2 新样本验收拒绝代码/评测器哈希变化，`--current-parser` 只允许开发套件。本次审批功能改变了冻结范围内的字段读取代码；历史 v2 复现须在独立目录按 `data/evaluation/frozen/industrial_labelled_v2/manifest.json` 的 `runtime_snapshots` 恢复冻结文件，输出到新报告路径。当前检出直接运行旧验收会因哈希变化停止，不能把本次代码算作旧首轮。升级原服务前需在目标检出中完成合并、重新提取工业文档并重启；旧解析版本的复核决定不会自动继承。
+v1 首轮复现依据历史提交 `397caf7:data/evaluation/frozen/industrial_native_v1/manifest.json`。v2 新样本的金标、原始 PDF 摘要和六份冻结代码摘要记录在 `data/evaluation/industrial_forms_acceptance_v2.json`。本清单的 `source_file` 已随 PDF 迁入 `data/industrial_demo/`，重跑报告所记录的清单文件摘要会反映这项路径调整。
+
+**重跑工业表单 v2 冻结验收**。在含下列 Git 提交的仓库根目录执行，使用装有项目 OCR 依赖的 Python 虚拟环境。每次命令都创建独立临时目录，页图和报告均在该目录产生。评测器读取 PDF 后校验其 SHA-256，并逐一核对五个解析模块及自身的摘要。
+
+```sh
+freeze=397caf73749eaf0447a80065ad8d418e2c0da4c6
+stage_dir=$(mktemp -d)
+git archive "$freeze" datamind ingestion data/evaluation/frozen/industrial_labelled_v2/runtime | tar -xf - -C "$stage_dir"
+cp -R "$stage_dir/data/evaluation/frozen/industrial_labelled_v2/runtime/." "$stage_dir/"
+mkdir -p "$stage_dir/data/industrial_demo"
+cp data/industrial_demo/industrial_forms_acceptance_v2.pdf "$stage_dir/data/industrial_demo/"
+cp data/evaluation/industrial_forms_acceptance_v2.json "$stage_dir/data/evaluation/"
+.venv/bin/python "$stage_dir/scripts/eval_industrial_forms.py" \
+  --suite "$stage_dir/data/evaluation/industrial_forms_acceptance_v2.json" \
+  --output "$stage_dir/acceptance-report.json"
+```
+
+报告分别给出原生页与扫描页的字段和完整事实得分。历史首轮记录为 104/104 个字段、8/8 个完整事实。
+
+升级原服务前需在目标检出中完成合并、重新提取工业文档并重启；旧解析版本的复核决定不会自动继承。
 
 页面入口：`http://127.0.0.1:8000/#fields`；图纸入口为 `/#cad`，所有图纸读取需登录，素材列表与登记仅 admin，关联复核仅 reviewer/admin，历史图纸只读。尺寸入口 `/#dimensions`：admin 登记/绑定与保存快照，独立 approver/admin 批准/撤销，所有已登录角色可读取当前状态与历史。多文件入口 `/#files`：管理员上传受控 DXF/单测量 JSON，提交逐项任务并查看结果；后台必须另启 `--watch` worker。问答页可选最多 8 份已索引公开文档，显示相关片段与实际引用覆盖，不能视作全文比较。图纸和尺寸保持独立资产，不自动进入 RAG 或生产事实。升级后登录本地配置账户；模型接入只允许管理员，复核只允许 reviewer/admin，独立审批只允许 approver/admin 且不能审批自己。来源权威入口为 `/#authority`：管理员登记，另一 approver/admin 账户启用，规则仅绑定具体测量及原始版本。公共问数/文档仍为本机演示范围，不是完整多租户访问控制。启动保留既有数据并应用增量迁移；OCR/公式权重按 README 的设置脚本安装，虚拟环境、权重/密钥、本地日志、临时渲染和可再生预览不随仓库发布。实时数据库、模型凭据和配额不属于 Git 内容；新机器需要独立初始化和配置。模型评测会调用上游，以上历史组件回归不新增真实模型调用。

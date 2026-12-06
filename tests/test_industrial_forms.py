@@ -33,6 +33,17 @@ def parse(items):
     return extract(items, document_id='form-unit', source_sha256='a'*64, page_sizes={1:[595,842]})
 
 
+class IndustrialFormFixtureTest(unittest.TestCase):
+    def test_manifest_sources_match_the_frozen_inputs(self):
+        for name in ('holdout_v1', 'development_v2', 'acceptance_v2'):
+            with self.subTest(suite=name):
+                path = ROOT / 'data/evaluation' / f'industrial_forms_{name}.json'
+                suite = json.loads(path.read_text())
+                source = ROOT / suite['source_file']
+                self.assertTrue(source.is_file(), suite['source_file'])
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), suite['source_sha256'])
+
+
 class IndustrialFormExtractionTest(unittest.TestCase):
     def test_separators_label_spacing_timestamp_and_unapproved_source(self):
         for separator, spaced in [(':',False),('：',True)]:
