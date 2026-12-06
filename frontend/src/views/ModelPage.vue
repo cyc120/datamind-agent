@@ -9,7 +9,6 @@ import ProbePanel from '../components/model/ProbePanel.vue'
 import {
   CLEARED_CONFIG_NOTE,
   ENV_FALLBACK_NOTE,
-  HAS_KEY_NOTE,
   IMPORT_NOTE,
   describeModelError,
   exportNote,
@@ -665,9 +664,6 @@ onMounted(async () => {
             <p v-if="clearedNote" class="mp-line mp-hint" data-testid="model-cleared-note">{{ clearedNote }}</p>
           </section>
 
-          <!-- ── 工具条：新建 / 导出（不含密钥）/ 导入（文件或粘贴，activate_first:false）──
-               三个按钮是【动作】不是路由，用 Vue Bits 的 PillNav（滑动药丸）承载：
-               data-testid 与动态文案照旧，点击走同一个 onToolSelect 回调。 -->
             <div class="mp-panel mp-profiles">
               <h2 class="mp-h2">已保存的配置（{{ profiles.length }}）</h2>
               <p class="mp-hint">

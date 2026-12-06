@@ -63,7 +63,7 @@ import os
 import re
 import socket
 import unicodedata
-from typing import Callable, Iterable
+from typing import Callable
 
 from . import wiki
 from .display_labels import (
@@ -75,7 +75,6 @@ from .display_labels import (
 from .wiki_projection import (
     ProjectionError,
     allocate_id,
-    canonical_json,
     conclusion_key_parts,
     digest64,
     node_payload,

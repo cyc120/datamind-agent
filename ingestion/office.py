@@ -386,15 +386,6 @@ def _formula_counts(formula_row, cached_row):
     return missing, published
 
 
-def _formula_without_cached_value(formula_row, cached_row):
-    """True when a cell holds a formula but no computed value was stored alongside it.
-
-    Kept as the narrow predicate the existing callers and tests use; `_formula_counts`
-    answers both directions at once.
-    """
-    return _formula_counts(formula_row, cached_row)[0] > 0
-
-
 def _xlsx_gaps(path, workbook):
     """Coverage gaps of a workbook that the read-only pass cannot see.
 

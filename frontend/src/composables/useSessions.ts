@@ -9,7 +9,7 @@ import {
   renameSession,
 } from '../api/client'
 import { formatStamp } from './useModelAccess'
-import type { FinalResult, SessionMessage, SessionRunResult, SessionSummary } from '../api/types'
+import type { SessionMessage, SessionRunResult, SessionSummary } from '../api/types'
 
 /**
  * 会话（chat session）在前端只有**一份**模块级状态。

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useWikiRequests } from './wikiRequests'
-import { computed, nextTick, onDeactivated, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onDeactivated, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
 import { WIKI_PAGE_LIMITS, listWikiEntries, wikiEntryGraph, wikiSpaceGraph } from '../../api/client'
 import type { WikiGraphNode, WikiGraphRelation } from '../../api/types'

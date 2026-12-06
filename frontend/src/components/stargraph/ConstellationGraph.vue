@@ -59,47 +59,6 @@ const EDGE_STYLE: Record<string, { dash: string; color: string }> = {
   resolved_by: { dash: '2 2', color: 'rgba(161,98,7,0.58)' },
 }
 
-/* ── 字段中文名：与 NodeDetail 的 FIELD_LABEL 取同一套叫法，避免同一字段两处两个名 ── */
-const FIELD_LABEL: Record<string, string> = {
-  batch_id: '批次',
-  part_id: '零件',
-  measurement_id: '测量',
-  operation_no: '工序',
-  metric: '指标',
-  value: '实测',
-  unit: '单位',
-  normalized_value: '归一',
-  normalized_unit: '归一单位',
-  report_value: '报告',
-  report_unit: '报告单位',
-  compliance: '合规',
-  agreement: '一致性',
-  measured_at: '测量时间',
-  produced_at: '生产时间',
-  method: '方法',
-  quality_method: '质检方法',
-  quality_id: '质检',
-  report_id: '报告',
-  recorded_revision: '记录版本',
-  applicable_revision: '适用版本',
-  raw_value: '原文',
-  raw_unit: '原文单位',
-  raw_header: '表头',
-  entity_name: '实体',
-  entity_key: '实体',
-  fact_kind: '字段类型',
-  rule_id: '规则',
-  rule_version: '规则版本',
-  conflict_type: '冲突类型',
-  resolution_status: '状态',
-  left_value: '左值',
-  right_value: '右值',
-  page_start: '起始页',
-  page_end: '结束页',
-  document_version: '版本',
-  retrieval_score: '检索分',
-}
-
 type Row = { k: string; v: string; mono?: boolean }
 
 function fmtValue(v: any): string {
@@ -149,11 +108,6 @@ function labelValue(k: string, v: any): string {
   const s = fmtValue(v)
   if (!s) return ''
   return LABEL_VALUE[k]?.[s] ?? s
-}
-
-function truncate(s: string, n: number): string {
-  const t = s.replace(/\s+/g, ' ').trim()
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t
 }
 
 /** 中文正文用比例字体，ID / 数字 / 哈希用等宽字体 */
@@ -659,7 +613,7 @@ const layout = computed(() => {
     const cw = Math.max(MIN_CARD_W, Math.min(cwProfile, Math.max(MIN_CARD_W, cwCap)))
     const cardH = (n: EvidenceNode) => cardHeight(n, p, cw, MAX_CARD_H)
     const rowsPerLayer = layerSizes.map((n) => Math.ceil(n / cols))
-    const bandH = layerSizes.map((size, li) => {
+    const bandH = layerSizes.map((_, li) => {
       const group = layers.get(order[li])!
       let h = 0
       for (let r = 0; r < rowsPerLayer[li]; r++) {

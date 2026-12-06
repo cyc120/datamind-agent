@@ -58,7 +58,6 @@ function statusTone(v: string): string {
 const complianceText = (v: string) => COMPLIANCE_LABEL[v] ?? v
 const agreementText = (v: string) => AGREEMENT_LABEL[v] ?? v
 const issueText = (v: string) => ISSUE_LABEL[v] ?? v
-const statusText = (v: string) => (v === 'resolved_by_authority' ? '已裁决' : AGREEMENT_LABEL[v] ?? v)
 
 /** 「值 + 单位」拼成一个不可拆的片段 */
 function withUnit(value: unknown, unit: unknown): string {

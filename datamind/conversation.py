@@ -46,9 +46,6 @@ from .sql_engine import (
 
 INTENT_PROMPT_VERSION = "intent-v1"
 DIRECT_PROMPT_VERSION = "direct-v1"
-SQL_SYNTHESIS_PROMPT_VERSION = "sql-narrate-v1"
-RAG_SYNTHESIS_PROMPT_VERSION = "rag-narrate-v1"
-ABSTAIN_SYNTHESIS_PROMPT_VERSION = "abstain-narrate-v1"
 
 VALID_ROUTES = frozenset({"direct", "sql", "rag", "industrial", "cross_source", "clarify"})
 VALID_INTENTS = frozenset({"direct_chat", "sql_query", "document_qa", "industrial_verify",
@@ -698,15 +695,6 @@ def _strip_markdown_list_ordinals(text: str, max_ordinal: int) -> str:
         else:
             lines.append(line)
     return "\n".join(lines)
-
-
-def _strip_embedded_code_digits(text: str, known_tokens: set[str]) -> str:
-    """Strip exact entity/code tokens like ``A102`` / ``S6`` / ``T11`` / ``1.5匹`` that came from data."""
-    out = text
-    for token in sorted(known_tokens, key=len, reverse=True):
-        if token:
-            out = out.replace(token, " ")
-    return out
 
 
 _CHINESE_SMALL_NUMS = {

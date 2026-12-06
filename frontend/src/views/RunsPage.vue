@@ -7,7 +7,7 @@ import { getEvents, getRun, listRuns } from '../api/client'
 import type { RunDetail, RunSummary, SqlResult } from '../api/types'
 import { canRetryDetail, canRetryList, RUN_NOT_FOUND_CODE } from '../components/runs/runRetry'
 import { needsRunNavigation, runRoute } from '../components/runs/runUrl'
-import { displayRowsFor, needsOffPageRow, OFF_PAGE_NOTE } from '../components/runs/offPageSelection'
+import { displayRowsFor, OFF_PAGE_NOTE } from '../components/runs/offPageSelection'
 import { runStatusText, runStatusTone } from '../components/runs/runStatus'
 import { contextFact, elapsedFact, snapshotFact, verificationFact } from '../components/chat/answerFacts'
 import { citationOcrState } from '../components/chat/citationHonesty'
@@ -223,8 +223,6 @@ const detailFacts = computed(() => {
 
 /** 列表要渲染的行：选中项不在已加载行里时补一条**合成行**，否则详情会「无处可渲染」。 */
 const displayRows = computed(() => displayRowsFor(runs.value, selectedId.value, detail.value))
-/** 选中的运行不在当前加载的一页里（界面据此标注，别让它冒充正常一行）。 */
-const selectedOffPage = computed(() => needsOffPageRow(runs.value, selectedId.value))
 const offPageNote = OFF_PAGE_NOTE
 
 /** 列表失败后的重试（首次加载失败时「加载更多」是隐藏的，此前没有任何重试入口）。 */

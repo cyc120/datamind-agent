@@ -25,8 +25,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
-import hashlib
-import json
 import re
 
 BINDING_VERSION = 'binding-v1'

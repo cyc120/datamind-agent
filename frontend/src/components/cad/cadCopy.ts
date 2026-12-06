@@ -75,10 +75,6 @@ export function provenanceText(provenance?: string | null): string {
   return `${provenance}（登记声明）`
 }
 
-/** （登记声明）的含义必须能就地读到，不能只让读者猜。 */
-export const PROVENANCE_NOTE =
-  '「（登记声明）」= 登记人在登记时自述的来源类别，服务端不验证它是否属实；把它当成已核实的来源就是过度解读。'
-
 /* ── 错误码 → 中文解释 ──────────────────────────────────────────────────── */
 
 const AUTH_ERROR_TEXT: Record<string, string> = {
@@ -206,11 +202,6 @@ export function forgetRequestId(prefix: string): void {
 
 export function forgetAllRequestIds(): void {
   requestIds.clear()
-}
-
-/** 当前记住的 id（仅用于显示，不参与提交）。 */
-export function peekRequestId(prefix: string): string {
-  return requestIds.get(prefix)?.id ?? ''
 }
 
 /* ── 展示小工具 ─────────────────────────────────────────────────────────── */
