@@ -64,7 +64,6 @@ DOCUMENT_LABELS = {'文档编号', '文档名称', '版本', '适用范围', '�
 _LABEL_PATTERN = '|'.join('\\s*'.join(re.escape(char) for char in label)
                           for label in sorted(LABELS, key=len, reverse=True))
 EMBEDDED_FIELD = re.compile(r'(?:' + _LABEL_PATTERN + r')\s*[：:]')
-_ISO = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2})?')
 _NUMBER = re.compile(r'^[+-]?\d+(?:\.\d+)?$')
 
 

@@ -9,7 +9,6 @@ import time
 import urllib.error
 import uuid
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import psycopg2
@@ -166,14 +165,6 @@ def model_profile(cfg: dict | None = None) -> dict:
             "auth_style": cfg.get("NEW_API_AUTH_STYLE") or "both",
             "headers": cfg.get("NEW_API_HEADERS") or {},
             "proxy": cfg.get("NEW_API_PROXY") or ""}
-
-
-def _json_default(value):
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, datetime):
-        return value.isoformat()
-    raise TypeError(type(value).__name__)
 
 
 #: Clarification texts. Named constants because ``datamind.frame`` decides which of them an
@@ -910,7 +901,3 @@ def ask(question: str, source_id: str | None = None, *, generator=None, run_id: 
                                        **diagnostics_of(exc)})
             return {**answer, "error_code": error_code}
     return {**answer, "error_code": "REPAIR_BUDGET_EXHAUSTED"}
-
-
-def json_output(result: dict) -> str:
-    return json.dumps(result, ensure_ascii=False, indent=2, default=_json_default)

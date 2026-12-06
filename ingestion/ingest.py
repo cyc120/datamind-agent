@@ -53,7 +53,6 @@ EMBED_MODEL = "BAAI/bge-small-zh-v1.5"
 EMBED_DIM = 512
 EMBED_CACHE = model_dir("fastembed")
 
-CHUNK_TARGET = 500   # 字符（中文）
 CHUNK_MAX = 800
 CHUNK_OVERLAP = 80
 PARSER_VERSION = "pdf-ocr-0.6"

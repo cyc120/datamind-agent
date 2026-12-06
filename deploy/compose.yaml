@@ -43,14 +43,7 @@ services:
       timeout: 3s
       retries: 20
 
-  # 对象存储说明：
-  # MinIO 官方镜像已于 2025 年从 Docker Hub / quay.io 下架（需企业订阅授权），
-  # 按技术说明书 §8.2 允许的替代项，Demo 阶段使用本地文件卷 data/object_store/。
-  # 如需 S3 兼容存储，可恢复以下配置或自建 S3 后修改 ingestion/storage 配置。
-  #
-  # minio:
-  #   image: minio/minio:latest   # 需自备可用镜像源
-  #   ...
+# 本地摄取进程默认将证据页图保存到仓库的 data/object_store/page_images/。
 
 # ------------------------------------------------------------
 # 已知安全边界（审计 F03，本次仅收敛端口暴露面，未改动认证方案：

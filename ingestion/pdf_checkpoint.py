@@ -23,8 +23,6 @@ import tempfile
 
 from datamind.cache_paths import model_dir, cache_root
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ROOT = cache_root() / 'checkpoints/pdf'
 FORMAT_VERSION = 'pdf-page-checkpoint-v2'
 MAX_PAGE_BYTES = 16 * 1024 * 1024
 MAX_PAGES = 10000

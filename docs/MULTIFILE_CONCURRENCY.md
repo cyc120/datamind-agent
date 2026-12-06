@@ -11,7 +11,7 @@
 | 全局重建 | `--reset` 清空文档、块、切片、任务并删除共享 Qdrant collection | 任一重建可使其他读取/写入消失；并发普通摄取也有 collection 检测/创建竞争 |
 | 单文件刷新 | 原文件对应块/事实/切片执行 `DELETE` 后重建；Qdrant 先删旧 point 后 upsert，最后提交 PostgreSQL | 向量和元数据无法同一事务提交；中途失败可出现旧元数据配新向量、缺向量或孤立向量 |
 | PDF 标识与版本 | 文档 ID 基于标题和部分源 SHA，块/切片 ID 基于文档与序号；`doc_version`、向量 `document_version` 固定为 1 | 相同目标缺少版本 CAS；同一源改名可能撞 `(collection,sha256)`；旧版内容不能稳定保留 |
-| 页图和公式裁剪 | 页图路径 `page_images/{document_id}/page_NNN.png`；公式裁剪为 `.cache/formula/{source_sha}/page-X-figure-Y.png` | 同文档/同源重复解析会写相同路径；页图无版本隔离，写入并非原子发布 |
+| 页图和公式裁剪 | 页图先写入同目录的临时文件，再用 `os.replace` 原子替换 `page_images/{document_id}/page_NNN.png`。每次解析在缓存根目录的 `tmp/formula/{执行 UUID}/` 独立写入公式裁剪。 | 页图仍按文档和页号寻址。同一文档的不同版本写到同一页时，最后一次替换决定该路径的内容。[页图写入](../ingestion/ingest.py) · [裁剪目录](../datamind/cache.py) |
 | OCR/表头识别 | 进程内缓存 RapidOCR 与表头 engine，ONNX 每实例 2 个 intra-op / 1 个 inter-op 线程 | 缓存没有覆盖推理的互斥；不能假设共享 engine 可任意多线程重入；多进程模型副本占内存 |
 | 公式识别 | 每次识别创建隔离子进程，最多 6 个原生图像候选、90 秒超时 | 单任务有限额，但没有全服务的 worker 限额；并发文件会同时加载多份模型 |
 | 问答 SSE | 每请求一 daemon thread 和无界 `queue.Queue` | SSE 为传输通道，不是持久任务队列；断线不会自动终止模型工作，重启不能恢复领取状态 |

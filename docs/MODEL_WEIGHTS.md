@@ -10,13 +10,15 @@
 
 ---
 
-## 1. 项目显式管理的权重（项目根 `.cache/`，不随仓库）
+## 1. 项目显式管理的权重
 
-| 路径 | 体积（字节） | SHA256 | 用途 | 获取方式 | 需要它的可复现路径 |
+共享缓存根目录默认为项目下的 `.cache/`，可用 `DATAMIND_CACHE_ROOT` 调整。模型优先采用显式配置的目录。嵌入模型用 `DATAMIND_EMBED_CACHE`，表头识别用 `DATAMIND_OCR_MODEL_DIR`，公式识别用 `DATAMIND_FORMULA_MODEL_DIR`。其余情况下先找根目录的 `models/fastembed/`、`models/ocr_models/` 或 `models/formula_models/`。对应新目录缺失且根目录已有同名旧目录时，继续复用旧目录。私有 PDF 嵌入还支持优先指定 `DATAMIND_PDF_EMBED_CACHE`。[共享路径解析](../datamind/cache_paths.py) · [私有 PDF 模型加载](../datamind/pdf_vectors.py)
+
+| 2026-10-08 实测路径 | 体积（字节） | SHA256 | 用途 | 获取方式 | 需要它的可复现路径 |
 |---|---|---|---|---|---|
 | `.cache/formula_models/pp_formulanet_plus_m.onnx` | 593,915,961（566.4 MiB） | `71b6d389cf7b857e45252a4b98cfced1a3ffca7bf24d9497d02d052a41d9493b` | 公式识别（PP-FormulaNet_plus-M，ONNX） | `scripts/setup_formula.py`：从 ModelScope `RapidAI/RapidDoc` v1.0.0 下载，脚本内置 SHA256 校验；另建 `.venv-formula`（Python 3.10–3.12）装 `rapid-doc==0.9.10` | 公式适配器（`ingestion/formula.py` + `ingestion/formula_worker.py`）；`start_local.sh` 缺失时只提示不阻断；隔离回归中的公式契约/预算测试 |
 | `.cache/ocr_models/ch_PP-OCRv5_rec_server.onnx` | 84,577,022（80.7 MiB） | `e09385400eaaaef34ceff54aeb7c4f0f1fe014c27fa8b9905d4709b65746562a` | 扫描页深色表头识别（表头恢复） | `scripts/setup_ocr_models.py`：ModelScope `RapidAI/RapidOCR` v3.9.2 `onnx/PP-OCRv5/rec/`，SHA 同时硬编码于 `ingestion/tables.py:14` | `ingestion/tables.py`（表头恢复）；缺失时表头保留为解析缺口、正文 OCR 继续 |
-| `.cache/fastembed/models--Qdrant--bge-small-zh-v1.5/blobs/1294ea4b6331115a353d81f96b85e8c8d7fdcc284453d5b2fab5b016230aad38`（快照内为 `model_optimized.onnx`） | 94,781,076（90.4 MiB） | `1294ea4b6331115a353d81f96b85e8c8d7fdcc284453d5b2fab5b016230aad38` | 中文文本嵌入 `BAAI/bge-small-zh-v1.5`（fastembed 的 ONNX 量化版） | FastEmbed **运行时自动下载**（fastembed 内部使用 Hugging Face 仓库 `Qdrant/bge-small-zh-v1.5`）；缓存目录由 `datamind/knowledge.py:101`、`ingestion/ingest.py:44`、`datamind/pdf_vectors.py:183` 指定为 `.cache/fastembed`（可用 `DATAMIND_PDF_EMBED_CACHE` 覆盖）。**仓库内没有 SHA 锁定**；但 HF `trees/*.json` 记录的 `lfs_sha256` 与实测 SHA256 完全一致（独立交叉核对） | RAG 检索、`ingestion/ingest.py` 向量摄取、`datamind/pdf_vectors.py` 私有 PDF 嵌入、`scripts/verify.py`；缺缓存时向量路径降级/失败并给出稳定错误码 |
+| `.cache/fastembed/models--Qdrant--bge-small-zh-v1.5/blobs/1294ea4b6331115a353d81f96b85e8c8d7fdcc284453d5b2fab5b016230aad38`（快照内为 `model_optimized.onnx`） | 94,781,076（90.4 MiB） | `1294ea4b6331115a353d81f96b85e8c8d7fdcc284453d5b2fab5b016230aad38` | 中文文本嵌入 `BAAI/bge-small-zh-v1.5`（fastembed 的 ONNX 量化版） | 通用检索与摄取由 FastEmbed 从 Hugging Face 的 `Qdrant/bge-small-zh-v1.5` 仓库下载。私有 PDF 索引从本地快照加载。该权重的实测 SHA256 与 HF `trees/*.json` 的 `lfs_sha256` 一致。 | RAG 检索、`ingestion/ingest.py` 向量摄取、`datamind/pdf_vectors.py` 私有 PDF 嵌入、`scripts/verify.py`；缺缓存时向量路径降级/失败并给出稳定错误码 |
 
 同一 fastembed 快照的辅助文件（跟随 `model_optimized.onnx` 一同下载，均很小）：
 
@@ -63,8 +65,8 @@
 ## 3. 与已移除本地网关的关系：没有因此变成孤儿的权重
 
 - `gateway/`（vendored New API，997 个跟踪文件）已于 API 0.37.0 移除（V1.3 §18.24）。用只读 git 实测其删除前的内容：`git ls-tree -r 4c246b3^ -- gateway` 中**没有任何** `.onnx/.bin/.safetensors/.gguf/.pt/.pth/.h5/.ckpt` 文件（文件类型为 933 个 `.go`、27 个 `.json`、11 个 `.js` 等）。即该网关是纯 HTTP 透传服务，**不提供本地推理权重**，移除后没有遗留权重文件需要额外清理；`.cache/` 中也没有网关专属产物。
-- 现模型接入为**直连上游** `https://api.deepseek.com/v1`（`datamind/settings_store.py:23` 的 `DEFAULT_BASE_URL`），使用远端模型（如 `deepseek-flash`）：**没有本地权重文件、无法提供权重哈希**，只能登记为远端别名。
-- `app_settings` 中仍留有一行历史 `model.gateway` 死配置（指向已删除的 `localhost:4000`）。它是**配置行**而非权重文件；本清单不记录其任何密钥内容（真实密钥值一律不写入文档）。
+- 默认 profile 使用 `https://api.deepseek.com/v1` 与远端模型别名 `deepseek-chat`。部署时可更换上游和模型。[模型配置默认值](../datamind/settings_store.py)
+- 2026 年 10 月盘点的本机数据库保留了指向 `localhost:4000` 的 `model.gateway` 配置。读取旧数据库时，如果尚无 `model.profiles` 且有旧配置，服务会把它迁为活动 profile。配置的是接入地址与凭据。[迁移实现](../datamind/settings_store.py)
 
 ---
 
@@ -72,7 +74,7 @@
 
 | 依赖 | 缺失时的行为 | 获取脚本 / 出处 |
 |---|---|---|
-| BGE 嵌入（fastembed） | 向量检索不可用 → `knowledge.py` 有词法检索降级路径；私有 PDF 嵌入/发布失败并给出错误码 | 无专用脚本：FastEmbed 运行时下载到 `cache_dir`；离线环境请预置缓存或设 `DATAMIND_PDF_EMBED_CACHE` |
+| BGE 嵌入（fastembed） | 向量检索不可用 → `knowledge.py` 有词法检索降级路径；私有 PDF 嵌入/发布失败并给出错误码 | 通用检索与摄取可由 FastEmbed 下载。离线运行请按 §1 预置权重，私有 PDF 索引需要可读的本地快照 |
 | `ch_PP-OCRv5_rec_server.onnx`（表头） | 表头保留为解析缺口，不阻断正文 OCR | `scripts/setup_ocr_models.py`（ModelScope，SHA 校验） |
 | `pp_formulanet_plus_m.onnx`（公式） | 返回 `FORMULA_MODEL_UNAVAILABLE`；未识别图片保留解析缺口 | `scripts/setup_formula.py`（ModelScope，SHA 校验） |
 | RapidOCR 通用检测/识别 | 扫描页 OCR 不可用（依赖包资产随 pip 安装，通常不需要额外下载） | `pip install rapidocr==3.9.2`（`requirements-ocr.txt`） |
@@ -82,5 +84,5 @@
 ## 5. 未核实项（如实列出）
 
 - 已清理的 `pp_formulanet_plus_s.onnx`、`PP-OCRv6_rec_medium.onnx` 的原始下载 URL 未核实；历史体积与哈希已留档，不将它们列为运行所需权重。
-- `rapid-doc` / `rapid_latex_ocr` 自带权重在公式 worker 内的**实际调用链**：本仓库只显式加载 `.cache/formula_models/pp_formulanet_plus_m.onnx`，其余资产的调用路径未逐一核实。
+- `rapid-doc` / `rapid_latex_ocr` 自带权重在公式 worker 内的**实际调用链**：公式 worker 显式加载 §1 解析所得目录中的 `pp_formulanet_plus_m.onnx`，其余资产的调用路径未逐一核实。
 - BGE 的**许可证**：未核实，本清单只记录名称与哈希。

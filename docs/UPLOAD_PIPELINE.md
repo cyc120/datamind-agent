@@ -1,6 +1,6 @@
 # 上传 → 解析 → 入库 → 查询 管道接口契约（冻结）
 
-**前端版本说明（2026-10-10）**：旧版 `web/multifile.js` 已退役删除，本文相关页面实现与验收属于历史记录；上传 API 与 worker 保留，新版文件管理入口待接入。页面迁移计划见 [前端评估](FRONTEND_NEXT_STEPS_20261010.md)，旧源码可从 Git 历史查阅。
+Vue 工作台的「文件」页通过 `/v1/uploads` 提交文件、读取处理进度和复核结果。2026 年 10 月 10 日的页面评估记录了旧前端退役时的状态。 [文件页实现](../frontend/src/views/FilesPage.vue) · [历史页面评估](FRONTEND_NEXT_STEPS_20261010.md)
 
 本文件是 `/v1/uploads` 系列接口的**唯一规范来源**，供前端与后端并行实现时对齐。
 实现位于 `ingestion/upload_pipeline.py`（管道与队列）、`ingestion/upload_worker.py`
@@ -803,4 +803,4 @@ PDF 原生文字页中的嵌入图片会按区域尝试本地 OCR。识别结果
 | `GET /v1/documents` | 问答文件选择器的数据源；只有 `indexed` 且 `needs_review=false` 才列出，且每项带 `searchable` / `index_state` / `index_note`（与上传端点同一判定函数）。选择器必须要求 `searchable=true`。 |
 | `ingestion/upload_worker.py` | 上传队列的**唯一常驻推进者**（`--watch`/`--once`）。与 `scripts/file_job_worker.py` 面向不同队列：后者处理 `file_jobs` 登记队列。 |
 | `datamind/task_budget.py` 的 `task_leases` | worker 心跳与跨进程解析槽都复用它（迁移 013），没有新增常驻进程/依赖。 |
-| 前端 `web/multifile.js` | **本版未改**：它按 `status` 轮询详情渲染，`queued` 显示为「排队中」，但**没有消费 `worker.alive`**，所以后台无 worker 时会一直轮询到上限并提示「仍在处理中」（`poll_exhausted`）——本版已在**详情/列表/`/health`** 三处提供该字段，UI 只需读取它即可改成「后台处理器未运行，任务不会自行推进」。这是本版**已知的跨任务待办**。 |
+| Vue 文件页 | 页面轮询上传详情，并结合任务状态与 worker 心跳显示进度。`queued` 且 `worker.alive=false` 时提示后台处理器未运行。心跳读取失败时单独提示探测失败。[提示逻辑](../frontend/src/components/files/uploadHonesty.ts) |
