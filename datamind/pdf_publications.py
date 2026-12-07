@@ -17,6 +17,7 @@ from psycopg2.extras import Json, RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ingestion import pdf_prepare as prepared
+from .common.db import db_cursor
 
 ROOT = Path(__file__).resolve().parents[1]
 PREPARED_STORE = ROOT / 'data/object_store/pdf_prepared'
@@ -57,8 +58,11 @@ class RegistrationRequest(BaseModel):
         return self
 
 
-def fail(code,status=409):
-    raise HTTPException(status,detail={'error_code':code})
+from .common.errors import raise_api_error
+
+
+def fail(code, status=409):
+    raise_api_error(code, status)
 
 
 def digest(value):
@@ -193,7 +197,7 @@ def register(payload,dsn,identity):
         native=_snapshot(snapshot)
         if (snapshot['manifest_sha256']!=request['manifest_sha256'] or native.document_id!=request['document_id']
                 or native.document_version!=request['previous_version']+1): fail('PDF_PREPARED_IDENTITY_MISMATCH')
-        with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with db_cursor(dsn) as cur:
             cur.execute('SET LOCAL lock_timeout = %s',(str(REGISTRATION_LOCK_SECONDS)+'s',))
             locks=['pdf-document:'+request['document_id'],'pdf-request:'+request['request_id'],
                    'pdf-attempt:'+digest([request['job_id'],request['attempt_token']])]
@@ -240,7 +244,7 @@ def register(payload,dsn,identity):
 def read_version(document_id,dsn,version=None):
     if not isinstance(document_id,str) or not _DOC.fullmatch(document_id): fail('PDF_DOCUMENT_ID_INVALID',422)
     if version is not None and (type(version) is not int or version<1): fail('PDF_VERSION_INVALID',422)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT v.* FROM pdf_snapshot_versions v JOIN pdf_snapshot_assets a USING(document_id)
             WHERE v.document_id=%s AND v.document_version=COALESCE(%s,a.current_version)''',(document_id,version))
         row=_metadata(cur.fetchone())
@@ -278,7 +282,7 @@ def _pagination(limit,offset):
 
 def list_assets(dsn,limit=20,offset=0):
     _pagination(limit,offset)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT v.* FROM pdf_snapshot_assets a JOIN pdf_snapshot_versions v
             ON v.document_id=a.document_id AND v.document_version=a.current_version
             ORDER BY v.created_at DESC,v.document_id LIMIT %s OFFSET %s''',(limit+1,offset))
@@ -289,8 +293,7 @@ def list_assets(dsn,limit=20,offset=0):
 def history(document_id,dsn,limit=20,offset=0):
     if not isinstance(document_id,str) or not _DOC.fullmatch(document_id): fail('PDF_DOCUMENT_ID_INVALID',422)
     _pagination(limit,offset)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
-        conn.set_session(isolation_level='REPEATABLE READ')
+    with db_cursor(dsn, isolation_level='REPEATABLE READ') as cur:
         cur.execute('SELECT current_version FROM pdf_snapshot_assets WHERE document_id=%s',(document_id,))
         asset=cur.fetchone()
         if not asset: fail('PDF_ASSET_NOT_FOUND',404)

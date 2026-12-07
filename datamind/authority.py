@@ -6,9 +6,10 @@ from pathlib import Path
 import uuid
 
 from fastapi import HTTPException
-import psycopg2
-from psycopg2.extras import Json, RealDictCursor
+from psycopg2.extras import Json
 from .auth import lock_identity
+from .common.db import db_cursor
+from .common.errors import raise_api_error, sha256_json
 from .industrial_rules import timestamp
 from .visibility import is_published
 
@@ -17,11 +18,11 @@ VERSION = 'source-authority-v1'
 
 
 def digest(value):
-    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+    return sha256_json(value, allow_nan=True)
 
 
-def reject(code,status=409):
-    raise HTTPException(status,detail={'error_code':code})
+def reject(code, status=409):
+    raise_api_error(code, status)
 
 
 def report_binding(fact):
@@ -93,12 +94,12 @@ def load(cur):
 
 
 def list_rules(dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         return load(cur)
 
 
 def register(request,identity,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'admin')
         if not request['rationale'].strip():reject('AUTHORITY_RATIONALE_REQUIRED',422)
         cur.execute('SELECT pg_advisory_xact_lock(714202611)')
@@ -129,7 +130,7 @@ def register(request,identity,dsn):
 
 
 def activation(rule_id,request,identity,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'approver')
         if not request['reason'].strip():reject('AUTHORITY_REASON_REQUIRED',422)
         cur.execute('SELECT pg_advisory_xact_lock(714202611)')
@@ -168,7 +169,7 @@ def activation(rule_id,request,identity,dsn):
 
 
 def history(rule_id,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SELECT * FROM source_authority_events WHERE rule_id=%s ORDER BY created_at,event_id',(rule_id,))
         return [dict(r) for r in cur.fetchall()]
 

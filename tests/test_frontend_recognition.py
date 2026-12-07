@@ -21,7 +21,7 @@ FRONTEND = ROOT / 'frontend' / 'src'
 DETAIL = FRONTEND / 'components' / 'files' / 'FilesUploadDetail.vue'
 ROW = FRONTEND / 'components' / 'files' / 'FilesUploadRow.vue'
 HONESTY = FRONTEND / 'components' / 'files' / 'uploadHonesty.ts'
-TYPES = FRONTEND / 'api' / 'types.ts'
+TYPES = FRONTEND / 'api' / 'types' / 'uploads.ts'
 FILES_PAGE = FRONTEND / 'views' / 'FilesPage.vue'
 
 

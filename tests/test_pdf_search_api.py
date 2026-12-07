@@ -578,7 +578,8 @@ class PdfSearchAPITest(unittest.TestCase):
 
     def test_final_authorization_occurs_after_search_response_encoding(self):
         publication = self.successful_publication()
-        original = api.jsonable_encoder
+        from datamind.routers import pdf_private as pdf_private_router
+        original = pdf_private_router.jsonable_encoder
         encoded = []
 
         def encode_then_demote(value, *args, **kwargs):
@@ -588,7 +589,7 @@ class PdfSearchAPITest(unittest.TestCase):
                 self.change_roles(self.admin, ["viewer"])
             return result
 
-        with patch.object(api, "jsonable_encoder", side_effect=encode_then_demote):
+        with patch.object(pdf_private_router, "jsonable_encoder", side_effect=encode_then_demote):
             response = self.search(publication)
         self.assert_error(response, 403, "PERMISSION_DENIED")
         self.assertEqual(response.json(), {"detail": {"error_code": "PERMISSION_DENIED"}})

@@ -1,12 +1,11 @@
 """Shared version/hash/page validation for publicly scoped document field readers."""
 import hashlib
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from ingestion.facts import payload_hash
+from .common.db import db_cursor
 
 
 def read_verified_facts(document, source, dsn, *, usable_only=False):
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT payload,payload_sha256 FROM document_facts
                        WHERE document_id=%s AND document_version=%s AND source_sha256=%s AND parser_version=%s
                        ORDER BY fact_id LIMIT 5000''', (document['document_id'],document['doc_version'],document['sha256'],document['parser_version']))

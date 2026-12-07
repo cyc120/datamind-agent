@@ -2,15 +2,15 @@
 import hashlib
 import uuid
 
-import psycopg2
-from psycopg2.extras import Json,RealDictCursor
+from psycopg2.extras import Json
 from fastapi import HTTPException
 from ingestion.facts import payload_hash
+from .common.db import db_cursor
 from .visibility import is_published
 
 
 def history(document_id,fact_id,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT review_id,document_id,fact_id,document_version,source_sha256,parser_version,
                        payload_sha256,previous_review_id,decision,reviewer_label,reviewer_user_id,reviewer_roles,reason,created_at
                        FROM document_fact_reviews WHERE document_id=%s AND fact_id=%s
@@ -21,7 +21,7 @@ def history(document_id,fact_id,dsn):
 def record(document,fact,source,request,dsn,*,identity):
     """API verified source/block locators before calling; recheck locked source/fact below."""
     def reject(code,status=409):raise HTTPException(status,detail={'error_code':code})
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         from .auth import lock_identity
         actor=lock_identity(cur,identity,'reviewer')
         request=dict(request,reviewer_user_id=actor['user_id'],reviewer_label=actor['display_name'],reviewer_roles=actor['roles'])

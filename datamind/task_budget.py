@@ -59,8 +59,11 @@ LEASE_TTL_MAX = 3600
 _LEASE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$')
 
 
+from .common.errors import raise_api_error
+
+
 def fail(code, status=409):
-    raise HTTPException(status, detail={'error_code': code})
+    raise_api_error(code, status)
 
 
 def _bounded_number(value, name, minimum, maximum):

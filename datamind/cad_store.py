@@ -10,10 +10,11 @@ from pathlib import Path
 import uuid
 
 from fastapi import HTTPException
-import psycopg2
-from psycopg2.extras import Json, RealDictCursor
+from psycopg2.extras import Json
 
 from .auth import lock_identity
+from .common.db import db_cursor
+from .common.errors import raise_api_error, sha256_json
 from .knowledge import ROOT
 from ingestion.cad_contract import DrawingSnapshot
 from ingestion.cad_dxf import CadReadError, MAX_BYTES, PARSER_VERSION, parse_bytes
@@ -24,12 +25,11 @@ SOURCE_STORE = ROOT/'data/object_store/cad_sources'
 
 
 def fail(code, status=409):
-    raise HTTPException(status, detail={'error_code': code})
+    raise_api_error(code, status)
 
 
 def digest(payload):
-    return hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':'),
-                                     allow_nan=False).encode()).hexdigest()
+    return sha256_json(payload, allow_nan=False)
 
 
 def staged_path(relative, provenance):
@@ -108,7 +108,7 @@ def register(payload,dsn,identity):
     payload=dict(payload);payload['title']=payload['title'].strip()
     if not payload['title']:fail('CAD_TITLE_REQUIRED',422)
     document_id=payload['document_id']
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'admin')
         for key in sorted(['cad-document:'+document_id,'cad-request:'+payload['request_id']]):
             cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(key,))
@@ -151,14 +151,14 @@ def register(payload,dsn,identity):
 
 
 def read_version(document_id,dsn,version=None):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT v.* FROM cad_versions v JOIN cad_assets a USING(document_id)
             WHERE v.document_id=%s AND v.document_version=COALESCE(%s,a.current_version)''',(document_id,version))
         return checked(cur.fetchone())
 
 
 def list_assets(dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT v.document_id,v.document_version,v.source_sha256,v.parser_version,v.title,
             v.bundle_sha256,v.registrar_label,v.created_at,v.bundle#>>'{snapshot,source,provenance}' AS provenance
             FROM cad_assets a JOIN cad_versions v
@@ -167,7 +167,7 @@ def list_assets(dsn):
 
 
 def history(document_id,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SELECT current_version FROM cad_assets WHERE document_id=%s',(document_id,))
         asset=cur.fetchone()
         if not asset:fail('CAD_ASSET_NOT_FOUND',404)

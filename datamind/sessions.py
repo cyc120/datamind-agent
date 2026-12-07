@@ -36,10 +36,11 @@
 import uuid
 
 from fastapi import HTTPException
-import psycopg2
-from psycopg2.extras import RealDictCursor
+import psycopg2  # kept at module level for tests patching sessions.psycopg2.connect
 
 from .auth import lock_identity
+from .common.db import db_cursor
+from .common.errors import raise_api_error
 
 #: 新建会话的默认标题；仍是该值时，第一轮提问会触发自动命名（见 touch）。
 DEFAULT_TITLE = '新对话'
@@ -57,7 +58,7 @@ _ESCAPE = '\\'
 
 def fail(code, status=409):
     """Stable error envelope: {"detail": {"error_code": CODE}}."""
-    raise HTTPException(status, detail={'error_code': code})
+    raise_api_error(code, status)
 
 
 def _no_nul(value, code, status=422):
@@ -169,7 +170,7 @@ def create(payload, dsn, identity):
     title = _create_title(payload)
     session_id = _session_id()
     user_id = _user(identity)
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         # 先锁身份：被吊销的登录态不能写入，再动 chat_sessions。
         # 传 None = 「任意已登录用户，不做角色门」。角色词表只有 viewer/reviewer/approver/admin
         # 且互不蕴含，拿 'viewer' 当「登录即可」会把 reviewer/approver 一并挡在 403 外。
@@ -228,7 +229,7 @@ def listing(dsn, identity, *, q=None, limit=20, offset=0):
     sql.append('ORDER BY s.updated_at DESC,s.session_id LIMIT %s OFFSET %s')
     params.extend([limit + 1, offset])
 
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute(' '.join(sql), tuple(params))
         rows = cur.fetchall()
     return {'sessions': [_listed(row) for row in rows[:limit]],
@@ -239,7 +240,7 @@ def detail(session_id, dsn, identity):
     """One owned live session plus its transcript derived from `runs`."""
     _no_nul(session_id, 'SESSION_NOT_FOUND', 404)
     user_id = _user(identity)
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT session_id,title,created_at,updated_at FROM chat_sessions
             WHERE session_id=%s AND user_id=%s AND deleted_at IS NULL''',
                     (session_id, user_id))
@@ -308,7 +309,7 @@ def results(session_id, dsn, identity, *, limit=20, offset=0):
     _no_nul(session_id, 'SESSION_NOT_FOUND', 404)
     _bounds(limit, offset)
     user_id = _user(identity)
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         # 归属检查与 detail 同一条口径：别人的会话与不存在的会话不可区分。
         cur.execute('''SELECT session_id FROM chat_sessions
             WHERE session_id=%s AND user_id=%s AND deleted_at IS NULL''', (session_id, user_id))
@@ -334,7 +335,7 @@ def rename(session_id, payload, dsn, identity):
     body = payload if isinstance(payload, dict) else {}
     title = _clean_title(body.get('title'))
     user_id = _user(identity)
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         lock_identity(cur, identity, None)
         cur.execute('''UPDATE chat_sessions SET title=%s,updated_at=now()
             WHERE session_id=%s AND user_id=%s AND deleted_at IS NULL
@@ -350,7 +351,7 @@ def remove(session_id, dsn, identity):
     """Soft delete one owned live session. Returns ``{'session': {...}}``."""
     _no_nul(session_id, 'SESSION_NOT_FOUND', 404)
     user_id = _user(identity)
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         lock_identity(cur, identity, None)
         cur.execute('''UPDATE chat_sessions SET deleted_at=now(),updated_at=now()
             WHERE session_id=%s AND user_id=%s AND deleted_at IS NULL
@@ -378,7 +379,7 @@ def touch(session_id, question, dsn):
         return
     title = _auto_title(question)
     try:
-        with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with db_cursor(dsn) as cur:
             if title is None:
                 cur.execute('''UPDATE chat_sessions SET updated_at=now()
                     WHERE session_id=%s AND deleted_at IS NULL''', (session_id,))

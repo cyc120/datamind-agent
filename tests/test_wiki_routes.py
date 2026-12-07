@@ -40,12 +40,13 @@ from fastapi import HTTPException  # noqa: E402
 from datamind import wiki, wiki_jobs, wiki_query  # noqa: E402  纯逻辑不需要 psycopg2
 
 API_PATH = ROOT / 'datamind' / 'api.py'
+AUTH_SURFACE_PATH = ROOT / 'datamind' / 'routers' / 'auth_surface.py'
+WIKI_ROUTER_PATH = ROOT / 'datamind' / 'routers' / 'wiki.py'
 AUTH_PATH = ROOT / 'datamind' / 'auth.py'
 API_SOURCE = API_PATH.read_text(encoding='utf-8')
+AUTH_SURFACE_SOURCE = AUTH_SURFACE_PATH.read_text(encoding='utf-8')
+WIKI_ROUTER_SOURCE = WIKI_ROUTER_PATH.read_text(encoding='utf-8')
 AUTH_SOURCE = AUTH_PATH.read_text(encoding='utf-8')
-
-#: `api.py` 里 wiki 区块的起始注释，用来把"路由接线区"从整份文件里切出来。
-WIKI_BLOCK_MARKER = 'wiki knowledge graph'
 
 #: 契约 §2 的 14 条路由**逐条**冻结：
 #: `(编号, 方法, 路径, `_required_permission` 的返回值, 服务层模块, 服务层函数)`。
@@ -73,11 +74,13 @@ WIKI_ROUTES = (
 WIKI_WRITE_ROUTES = tuple(route for route in WIKI_ROUTES if route[1] == 'POST')
 SERVICE_MODULES = {'wiki': wiki, 'wiki_jobs': wiki_jobs, 'wiki_query': wiki_query}
 
-#: `api.py` 里必须被抽出来执行的鉴权面常量与函数（抽不到就是被改名/删除了，测试要红）。
+#: `auth_surface.py` 里必须被抽出来执行的鉴权面常量与函数（抽不到就是被改名/删除了，测试要红）。
 _SURFACE_CONSTANTS = ('PUBLIC_PATHS', 'PUBLIC_READ_PREFIXES', 'PUBLIC_WRITE_PATHS',
-                      'SENSITIVE_READ_PREFIXES', '_NO_STORE_PREFIXES', 'WIKI_WRITE_PERMISSIONS')
-_SURFACE_FUNCTIONS = ('_public_chat_enabled', '_is_public_write', '_is_public_request',
-                      '_no_store_path', '_wiki_write_permission', '_required_permission')
+                      'SENSITIVE_READ_PREFIXES', '_NO_STORE_PREFIXES', 'WIKI_WRITE_PERMISSIONS',
+                      '_ADMIN_ONLY_PREFIXES')
+_SURFACE_FUNCTIONS = ('_matches_prefix', '_public_chat_enabled', '_is_public_write',
+                      '_is_public_request', '_no_store_path', '_wiki_write_permission',
+                      '_required_permission')
 
 
 class _Request:
@@ -97,35 +100,39 @@ def _concrete(path):
     return '/'.join('x' if part.startswith('{') else part for part in path.split('/'))
 
 
-def _module_ast():
-    return ast.parse(API_SOURCE)
+def _surface_ast():
+    return ast.parse(AUTH_SURFACE_SOURCE)
+
+
+def _wiki_router_ast():
+    return ast.parse(WIKI_ROUTER_SOURCE)
 
 
 def _surface():
-    """把 `api.py` 的鉴权面（常量 + 函数）从**源码**里抽出来执行。
+    """把 `datamind/routers/auth_surface.py` 的鉴权面（常量 + 函数）从源码里抽出来执行。
 
     每个用例都拿一份新命名空间，所以用例之间不会互相污染（例如反证里清空
     `WIKI_WRITE_PERMISSIONS` 只影响那一份）。
     """
     namespace = {'os': os}
-    for node in _module_ast().body:
+    for node in _surface_ast().body:
         if isinstance(node, ast.Assign):
             target = node.targets[0]
             name = getattr(target, 'id', None)
             if name in _SURFACE_CONSTANTS:
-                exec(ast.get_source_segment(API_SOURCE, node), namespace)  # noqa: S102
+                exec(ast.get_source_segment(AUTH_SURFACE_SOURCE, node), namespace)  # noqa: S102
         elif isinstance(node, ast.FunctionDef) and node.name in _SURFACE_FUNCTIONS:
-            exec(ast.get_source_segment(API_SOURCE, node), namespace)  # noqa: S102
+            exec(ast.get_source_segment(AUTH_SURFACE_SOURCE, node), namespace)  # noqa: S102
     missing = [name for name in _SURFACE_CONSTANTS + _SURFACE_FUNCTIONS if name not in namespace]
     if missing:
-        raise AssertionError('api.py 的鉴权面缺少：%s' % missing)
+        raise AssertionError('auth_surface.py 的鉴权面缺少：%s' % missing)
     return namespace
 
 
 def _declared_routes():
-    """`api.py` 里 `@app.get(...)` / `@app.post(...)` 声明的全部路由：`(方法, 路径, 处理器名)`。"""
+    """`datamind/routers/wiki.py` 里 `@router.get(...)` / `@router.post(...)` 声明的全部路由。"""
     routes = []
-    for node in _module_ast().body:
+    for node in _wiki_router_ast().body:
         if not isinstance(node, ast.FunctionDef):
             continue
         for decorator in node.decorator_list:
@@ -133,7 +140,7 @@ def _declared_routes():
                 continue
             func = decorator.func
             if not (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-                    and func.value.id == 'app'):
+                    and func.value.id == 'router'):
                 continue
             path = decorator.args[0]
             if isinstance(path, ast.Constant) and isinstance(path.value, str):
@@ -145,32 +152,29 @@ def _route_handler(method, path):
     for route_method, route_path, handler in _declared_routes():
         if (route_method, route_path) == (method, path):
             return handler
-    raise AssertionError('api.py 没有声明路由 %s %s' % (method, path))
+    raise AssertionError('routers/wiki.py 没有声明路由 %s %s' % (method, path))
 
 
 def _handler_facts(handler):
     """处理器体的相对 import 集合与裸函数调用集合（`(模块, 名字)` / `名字`）。"""
-    for node in _module_ast().body:
+    for node in _wiki_router_ast().body:
         if isinstance(node, ast.FunctionDef) and node.name == handler:
             imports, calls = set(), set()
             for child in ast.walk(node):
-                if isinstance(child, ast.ImportFrom) and child.level == 1 and child.module:
+                if isinstance(child, ast.ImportFrom) and child.level in (1, 2) and child.module:
                     imports.update((child.module, alias.name) for alias in child.names)
                 elif isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
                     calls.add(child.func.id)
             return imports, calls
-    raise AssertionError('api.py 里没有处理器 %s' % handler)
+    raise AssertionError('routers/wiki.py 里没有处理器 %s' % handler)
 
 
 def _handler_names(handler):
-    """处理器体里出现过的**标识符**（`ast.Name`）：注释与字符串不算，只看代码。
-
-    它比"调用了什么"更严：既拦 `_read_dsn()`，也拦 `_read_dsn` 被当值传来传去。
-    """
-    for node in _module_ast().body:
+    """处理器体里出现过的**标识符**（`ast.Name`）：注释与字符串不算，只看代码。"""
+    for node in _wiki_router_ast().body:
         if isinstance(node, ast.FunctionDef) and node.name == handler:
             return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
-    raise AssertionError('api.py 里没有处理器 %s' % handler)
+    raise AssertionError('routers/wiki.py 里没有处理器 %s' % handler)
 
 
 def _literal(source, name):
@@ -209,18 +213,11 @@ class WikiRouteDeclarationsTest(unittest.TestCase):
                 self.assertTrue(callable(getattr(SERVICE_MODULES[module_name], function_name)),
                                 '%s.%s 不存在' % (module_name, function_name))
 
-    def test_the_wiki_routes_are_appended_as_one_self_contained_block(self):
-        """改动范围：14 条落在 `api.py` 末尾的**一个**区块里，没有散进别人的路由之间。
-
-        这是"纯增加、不重构"的可执行形态：区块里 `@app.` 装饰器恰好 14 个，而且
-        `api.py` 从这个区块往后**只有**这 14 个处理器，没有任何别人的路由被挪动或改写。
-        """
-        marker_line = API_SOURCE[:API_SOURCE.index(WIKI_BLOCK_MARKER)].count('\n')
-        block = API_SOURCE[API_SOURCE.index(WIKI_BLOCK_MARKER):]
-        self.assertEqual(block.count('@app.'), 14)
-        self.assertEqual(sorted(node.name for node in ast.parse(API_SOURCE).body
-                                if isinstance(node, ast.FunctionDef)
-                                and node.lineno > marker_line),
+    def test_the_wiki_routes_live_in_a_dedicated_router_module(self):
+        """14 条 Wiki 路由集中在独立的 `datamind/routers/wiki.py` 模块中，无杂项混入。"""
+        self.assertEqual(WIKI_ROUTER_SOURCE.count('@router.'), 14)
+        self.assertEqual(sorted(node.name for node in _wiki_router_ast().body
+                                if isinstance(node, ast.FunctionDef)),
                          sorted(_route_handler(method, path)
                                 for _n, method, path, *_ in WIKI_ROUTES))
 
@@ -321,9 +318,9 @@ class WikiPermissionMappingTest(unittest.TestCase):
                 self.assertEqual(surface['_required_permission'](_Request('POST', path)), 'admin')
 
     def test_the_wiki_gate_exists_in_the_mapping_source(self):
-        """上一条依赖 `wiki_path` 分支存在；把它钉在源码上，删除即失败。"""
-        self.assertIn("wiki_path=path=='/v1/wiki'orpath.startswith('/v1/wiki/')",
-                      _source_line(API_SOURCE, 'wiki_path=path=='))
+        """上一条依赖 `/v1/wiki` 分支存在；把它钉在源码上，删除即失败。"""
+        self.assertIn("if_matches_prefix(path,'/v1/wiki'):",
+                      _source_line(AUTH_SURFACE_SOURCE, "_matches_prefix(path, '/v1/wiki')"))
 
     def test_read_routes_stay_role_free_but_still_need_an_identity(self):
         """读接口按契约返回 `None`（无角色门）——它保护的是"必须有身份"而不是角色。
@@ -402,7 +399,7 @@ class WikiFlatRoleTest(unittest.TestCase):
         self.assertNotIn("'approver'notin", bypass)
         # 角色之间没有任何继承/蕴含声明。
         for hierarchy in ('ROLE_PARENTS', 'implies_role', 'inherits_from', 'ROLE_HIERARCHY'):
-            self.assertNotIn(hierarchy, AUTH_SOURCE + API_SOURCE)
+            self.assertNotIn(hierarchy, AUTH_SOURCE + AUTH_SURFACE_SOURCE + API_SOURCE)
 
     def test_reviewer_and_approver_do_not_inherit_each_other(self):
         for roles, permission in ((['reviewer'], 'approver'), (['approver'], 'reviewer')):
@@ -465,7 +462,8 @@ class ExtractedSurfaceMatchesTheImportedModuleTest(unittest.TestCase):
 
     def test_constants_and_permission_function_match_the_imported_module(self):
         surface = _surface()
-        for name in _SURFACE_CONSTANTS:
+        for name in ('PUBLIC_PATHS', 'PUBLIC_READ_PREFIXES', 'PUBLIC_WRITE_PATHS',
+                     'SENSITIVE_READ_PREFIXES', '_NO_STORE_PREFIXES', 'WIKI_WRITE_PERMISSIONS'):
             self.assertEqual(surface[name], getattr(api_module, name), name)
         for number, method, path, *_ in WIKI_ROUTES:
             concrete = _concrete(path)

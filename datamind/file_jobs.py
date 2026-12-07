@@ -14,11 +14,12 @@ import uuid
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 import psycopg2
-from psycopg2.extras import Json, RealDictCursor
+from psycopg2.extras import Json
 from pydantic import Field, model_validator
 
 from ingestion.cad_contract import ContractModel, Sha256
 from .auth import lock_identity
+from .common.db import db_cursor
 from . import cad_store, cad_dimensions, task_budget
 
 RequestId = Annotated[str, Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')]
@@ -156,7 +157,7 @@ def _authorized(cur, identity, job, mutation=False, owner_only=False):
 
 def submit(payload, dsn, identity):
     p = _validate(payload)
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor = lock_identity(cur, identity, 'admin')
         cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('file-job-request:' + p['request_id'],))
         cur.execute('SELECT * FROM file_jobs WHERE request_id=%s', (p['request_id'],))
@@ -179,16 +180,14 @@ def submit(payload, dsn, identity):
 
 
 def poll(job_id, dsn, identity):
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        conn.set_session(isolation_level='REPEATABLE READ')
+    with db_cursor(dsn, isolation_level='REPEATABLE READ') as cur:
         job, items = _load(cur, job_id)
         _authorized(cur, identity, job)
         return _public(job, items)
 
 
 def listing(dsn, identity):
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        conn.set_session(isolation_level='REPEATABLE READ')
+    with db_cursor(dsn, isolation_level='REPEATABLE READ') as cur:
         actor = lock_identity(cur, identity, 'admin')
         cur.execute('SELECT job_id FROM file_jobs ORDER BY created_at DESC LIMIT 100')
         ids = [r['job_id'] for r in cur.fetchall()]
@@ -196,7 +195,7 @@ def listing(dsn, identity):
 
 
 def cancel(job_id, dsn, identity):
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         # Same auth-before-job lock order as submit and retry.
         lock_identity(cur, identity, 'admin')
         job, items = _load(cur, job_id, locked=True)
@@ -209,7 +208,7 @@ def cancel(job_id, dsn, identity):
 
 def retry(job_id, dsn, identity):
     """Retry failed items only, retaining every succeeded item and immutable input."""
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         lock_identity(cur, identity, 'admin')
         job, items = _load(cur, job_id, locked=True)
         _authorized(cur, identity, job, mutation=True, owner_only=True)
@@ -245,7 +244,7 @@ def _registered(cur, item, owner_user_id):
 
 
 def _claim(dsn, job_id=None):
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         # Serialize only short claim/reclaim transactions across all worker processes.
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('file-job-claim-cap',0))")
         cur.execute('''SELECT j.job_id,j.cancel_requested FROM file_jobs j WHERE EXISTS
@@ -309,7 +308,7 @@ def _claim(dsn, job_id=None):
 def _finish(dsn, claim, status, result=None, error_code=None):
     if result is not None:
         result = jsonable_encoder(result)
-    with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+    with db_cursor(dsn, dict_rows=False) as cur:
         cur.execute('SELECT job_id FROM file_jobs WHERE job_id=%s FOR UPDATE', (claim['job_id'],))
         cur.execute('''UPDATE file_job_items SET status=%s,result=%s,result_sha256=%s,error_code=%s,
             lease_token=NULL,lease_expires_at=NULL,finished_at=clock_timestamp()
@@ -327,7 +326,7 @@ def _finish(dsn, claim, status, result=None, error_code=None):
 def _heartbeat(dsn, claim, stop):
     while not stop.wait(max(1, LEASE_SECONDS / 3)):
         try:
-            with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+            with db_cursor(dsn, dict_rows=False) as cur:
                 cur.execute('''UPDATE file_job_items SET lease_expires_at=clock_timestamp()+%s*interval '1 second'
                     WHERE job_id=%s AND item_id=%s AND status='running' AND lease_token=%s
                     AND lease_expires_at>clock_timestamp()''',
@@ -351,7 +350,7 @@ def _execute_bounded(claim, dsn, deadline_s):
     def watch():
         while not stop.wait(1.0):
             try:
-                with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+                with db_cursor(dsn, dict_rows=False) as cur:
                     cur.execute('SELECT cancel_requested FROM file_jobs WHERE job_id=%s', (claim['job_id'],))
                     row = cur.fetchone()
             except psycopg2.Error:
@@ -376,7 +375,7 @@ def _execute(dsn, claim, *, deadline_s=None, child_dsn=None):
     heartbeat = threading.Thread(target=_heartbeat, args=(dsn, claim, stop), daemon=True)
     heartbeat.start()
     try:
-        with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with db_cursor(dsn) as cur:
             cur.execute('''SELECT j.cancel_requested,i.status,i.lease_token,
                 i.lease_expires_at>clock_timestamp() AS lease_active FROM file_job_items i
                 JOIN file_jobs j ON j.job_id=i.job_id WHERE i.job_id=%s AND i.item_id=%s''',
@@ -385,7 +384,7 @@ def _execute(dsn, claim, *, deadline_s=None, child_dsn=None):
         if (not current or current['status'] != 'running' or current['lease_token'] != claim['lease_token']
                 or not current['lease_active']):
             return {'outcome': 'lease_lost'}
-        with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with db_cursor(dsn) as cur:
             result = _registered(cur, {'kind':claim['type'],'child_request_id':claim['payload']['request_id'],
                                       'input_payload':claim['payload']}, claim['identity']['user_id'])
         if result is not None:

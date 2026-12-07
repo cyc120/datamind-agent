@@ -15,9 +15,9 @@ import time
 
 from . import pdf_search
 from . import pdf_vectors as vectors
+from .common.config import model_profile
 from .providers import chat as provider_chat
 from .rag_engine import verify_claims
-from .sql_engine import model_profile
 
 PROMPT_VERSION = 'pdf-private-answer-v1'
 ABSTAIN_ANSWER = '所选私有文件中没有足够证据支持回答，请补充文件或缩小问题范围。'

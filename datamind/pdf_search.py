@@ -17,6 +17,8 @@ from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from . import pdf_index as publications, pdf_vectors as vectors
+from .common.db import db_cursor
+from .common.errors import raise_api_error
 
 MAX_PUBLICATIONS = 4
 MAX_CANDIDATES = 512
@@ -61,7 +63,7 @@ class SearchRequest(BaseModel):
 
 
 def fail(code, status=409):
-    raise HTTPException(status, detail={'error_code': code})
+    raise_api_error(code, status)
 
 
 def _payload(payload):
@@ -108,7 +110,7 @@ def _search_slot(dsn):
 
 def _admit(refs, dsn):
     ids = [ref['publication_id'] for ref in refs]
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT publication_id,document_id,status,vector_plan_sha256,
             octet_length(convert_to(vector_plan::text,'UTF8')) AS plan_bytes,
             target_snapshot #>> '{counts,chunk_count}' AS chunk_count,
@@ -144,7 +146,7 @@ def _admit(refs, dsn):
 def _selected(ref, dsn, remaining_plan_bytes=MAX_PLAN_BYTES):
     # Guard and body share one SQL snapshot. An oversized replacement between
     # lightweight admission and this load is never decoded by the JSON adapter.
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT r.*,octet_length(convert_to(r.vector_plan::text,'UTF8')) AS _stored_plan_bytes,
             encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') AS _stored_row_digest,
             encode(sha256(convert_to(to_jsonb(s)::text,'UTF8')),'hex') AS _stored_snapshot_digest
@@ -185,7 +187,7 @@ def _selected(ref, dsn, remaining_plan_bytes=MAX_PLAN_BYTES):
 
 
 def _recheck_metadata(rows, dsn):
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT r.publication_id,r.status,r.evidence_sha256,r.vector_plan_sha256,r.result_sha256,
             encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') AS _stored_row_digest,
             encode(sha256(convert_to(to_jsonb(s)::text,'UTF8')),'hex') AS _stored_snapshot_digest

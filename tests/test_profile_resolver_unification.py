@@ -131,8 +131,8 @@ class SharedResolverEquivalenceTest(unittest.TestCase):
         with patch.dict(os.environ, {**self.env, **env}, clear=True), \
                 patch.object(api_module, "_select_stored_profile",
                              return_value=copy.deepcopy(stored)), \
-                patch.object(sql_engine, "active_profile",
-                             return_value=copy.deepcopy(stored)):
+                patch("datamind.common.config.active_profile",
+                      return_value=copy.deepcopy(stored)):
             api_view = resolve_profile(request)
             sql_view = sql_engine.model_profile(sql_engine.settings())
             resolved = resolve_profile_values(request, stored=copy.deepcopy(stored),
@@ -200,8 +200,8 @@ class SharedResolverEquivalenceTest(unittest.TestCase):
         with patch.dict(os.environ, {**self.env, **env}, clear=True), \
                 patch.object(api_module, "_select_stored_profile",
                              side_effect=psycopg2.OperationalError("down")), \
-                patch.object(sql_engine, "active_profile",
-                             side_effect=psycopg2.OperationalError("down")):
+                patch("datamind.common.config.active_profile",
+                      side_effect=psycopg2.OperationalError("down")):
             api_view = resolve_profile(ProfileRequest(profile_id="p-secret01"))
             sql_view = sql_engine.model_profile(sql_engine.settings())
         self.assertEqual(api_view["api_key"], "sk-env-key")

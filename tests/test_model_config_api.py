@@ -214,7 +214,7 @@ class ProfileAPITest(unittest.TestCase):
     def test_missing_key_paths(self):
         clear_model_config()
         env = {k: v for k, v in os.environ.items() if not k.startswith("NEW_API_")}
-        with patch("datamind.sql_engine.active_profile", return_value={}), patch.dict(os.environ, env, clear=True):
+        with patch("datamind.common.config.active_profile", return_value={}), patch.dict(os.environ, env, clear=True):
             self.assertNotIn("NEW_API_KEY", settings())
             result = ask("2024年一共有多少笔订单？")
             self.assertEqual(result["error_code"], "MODEL_KEY_MISSING")

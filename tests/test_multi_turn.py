@@ -716,7 +716,7 @@ class MutationProofTest(_AgentRunsMixin, _AuthenticatedClient):
             factory.return_value.run.return_value = {"status": "COMPLETED", "answer": "ok",
                                                      "turns_used": 0}
             rejected = self.client.post("/v1/chat", json=body)
-            with patch.object(sql_engine, "history_error", lambda history: None):
+            with patch("datamind.common.history.history_error", lambda history: None):
                 mutated = self.client.post("/v1/chat", json=body)
         self.assertEqual(rejected.status_code, 422)
         self.assertEqual(rejected.json()["detail"]["error_code"], "HISTORY_TOO_LONG")

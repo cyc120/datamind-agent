@@ -17,6 +17,10 @@ from . import providers as _providers_mod
 from . import rag_engine as _rag_engine_mod
 from . import sql_engine as _sql_engine_mod
 from .catalog import Catalog
+from .clarification import clarification_contract_for_answer, rule_slots_for_answer
+from .common.config import settings
+from .common.db import meta_read_dsn, meta_write_dsn
+from .common.history import normalize_history
 from .conversation import (
     DIRECT_PROMPT_VERSION,
     INTENT_PROMPT_VERSION,
@@ -31,8 +35,7 @@ from .display_labels import industrial_claim_text
 from .frame import frame_to_query, is_document_question, resolve_turn
 from .knowledge import KnowledgeRetriever
 from .rag_engine import PROMPT_VERSION as RAG_PROMPT_VERSION, ask_documents
-from .sql_engine import (PROMPT_VERSION, ask, normalize_history, query_frame, settings, source_for,
-                         verification_passed)
+from .sql_engine import PROMPT_VERSION, ask, query_frame, source_for, verification_passed
 
 _ORIG_SQL_ASK = ask
 _ORIG_RAG_ASK = ask_documents
@@ -62,13 +65,38 @@ def _plain(value):
 
 
 def _write_dsn() -> str:
-    return settings().get("DATAMIND_META_WRITE_DSN") or (
-        "host=127.0.0.1 port=5432 dbname=datamind_meta user=datamind_app password=datamind_app_dev")
+    return meta_write_dsn()
 
 
 def _read_dsn() -> str:
-    return settings().get("DATAMIND_META_DSN") or (
-        "host=127.0.0.1 port=5432 dbname=datamind_meta user=readonly_user password=readonly_dev")
+    return meta_read_dsn()
+
+
+def _resolve_conversation_llm_enabled(
+    explicit: bool | None,
+    *,
+    generator=None,
+    rag_generator=None,
+    cross_source_evidence=None,
+) -> bool:
+    """Decide whether the conversational LLM layer (intent routing + synthesis) is active.
+
+    Prefer passing ``enable_conversation_llm=True/False`` explicitly on ``DataMindAgent``
+    or ``run()``. When omitted (``None``), automatically disable live conversational LLM
+    calls if offline test stubs were injected (or legacy tests patched ``ask`` /
+    ``ask_documents`` / ``provider_chat``) so offline suites stay deterministic even when
+    a real API key exists in the environment.
+    """
+    if explicit is not None:
+        return bool(explicit)
+    if generator is not None or rag_generator is not None or cross_source_evidence is not None:
+        return False
+    return (
+        ask is _ORIG_SQL_ASK
+        and ask_documents is _ORIG_RAG_ASK
+        and _sql_engine_mod.provider_chat is _providers_mod.chat
+        and _rag_engine_mod.provider_chat is _providers_mod.chat
+    )
 
 
 #: Database sources this deployment exposes. Defined once and used by *every* route guard: the
@@ -139,9 +167,11 @@ class _FrameRetriever:
 
 
 class DataMindAgent:
-    def __init__(self, *, run_id: str | None = None, sink: Callable[[dict], None] | None = None):
+    def __init__(self, *, run_id: str | None = None, sink: Callable[[dict], None] | None = None,
+                 enable_conversation_llm: bool | None = None):
         self.run_id = run_id or "run-" + uuid.uuid4().hex[:16]
         self.sink = sink
+        self.enable_conversation_llm = enable_conversation_llm
         self.sequence = 0
         self.conn = psycopg2.connect(_write_dsn())
         self.conn.autocommit = True
@@ -157,16 +187,6 @@ class DataMindAgent:
                  "status": status, "started_at": datetime.now(timezone.utc).isoformat(),
                  "input_summary": _plain(input_summary or {}), "output_summary": _plain(output_summary or {}),
                  "error_code": error_code, "tool_name": tool_name}
-        if self.sink:
-            # L5 (round-1 security review): the sink may complete the event on the way out
-            # (``/v1/chat/stream`` adds the clarification contract keys there). Persisting first
-            # meant a replay from ``trace_events`` lacked keys the streaming client had received.
-            # Deliver, then persist the very same payload; a failing sink is logged instead of
-            # costing the run its trace row.
-            try:
-                self.sink(event)
-            except Exception:
-                logging.exception("Event sink failed for %s/%s", self.run_id, event_type)
         with self.conn.cursor() as cur:
             cur.execute("""INSERT INTO trace_events(event_id, run_id, agent_name, event_type, status,
                        started_at, input_summary, output_summary, error_code, tool_name)
@@ -174,10 +194,19 @@ class DataMindAgent:
                         (event["event_id"], self.run_id, agent_name, event_type, status,
                          event["started_at"], Json(event["input_summary"]), Json(event["output_summary"]),
                          error_code, tool_name))
+        if self.sink:
+            # Persist first, then broadcast the identical event to stream observers.
+            # Clarification fields are now attached inside _finish() before _event() is
+            # called, so sinks never need to mutate events in place.
+            try:
+                self.sink(event)
+            except Exception:
+                logging.exception("Event sink failed for %s/%s", self.run_id, event_type)
         return event
 
     def _finish(self, status: str, answer: str, confidence: str, *, error_code=None,
-                result: dict | None = None) -> dict:
+                result: dict | None = None, question: str | None = None,
+                missing_slots: list[str] | tuple[str, ...] | None = None) -> dict:
         with self.conn.cursor() as cur:
             cur.execute("""UPDATE runs SET status=%s, answer=%s, confidence_level=%s, ended_at=now()
                            WHERE run_id=%s""", (status, answer, confidence, self.run_id))
@@ -188,6 +217,13 @@ class DataMindAgent:
                  # industrial route, a rejected request) — never a default that pretends the
                  # model saw a transcript.
                  "turns_used": int((result or {}).get("turns_used") or 0)}
+        if status == "NEEDS_CLARIFICATION":
+            try:
+                final.update(clarification_contract_for_answer(
+                    question or "", answer or "", missing_slots=missing_slots,
+                ))
+            except Exception:
+                logging.exception("Clarification contract projection failed for %s", self.run_id)
         if result and result.get("status") == "completed":
             if "sql" in result and result.get('kind') != 'industrial':
                 final["sql_result"] = {k: _plain(result[k]) for k in
@@ -425,12 +461,272 @@ class DataMindAgent:
                                             "elapsed_ms": synth.get("elapsed_ms")})
         return self._finish("COMPLETED", answer_text, "medium", result=result)
 
+    def _build_plan(
+        self,
+        question: str,
+        active_route: str,
+        *,
+        document_refs: list[dict] | None = None,
+        decision: dict | None = None,
+        intent_info: dict | None = None,
+    ) -> dict:
+        if active_route == "direct":
+            built = {
+                "plan_id": "plan-" + uuid.uuid4().hex[:12], "goal": question,
+                "route": "direct", "need_tool": False,
+                "budget": {"max_output_tokens": 1200},
+                "tasks": [{"task_id": "direct_reply", "kind": "llm.direct",
+                           "depends_on": [], "status": "pending"}],
+            }
+        elif active_route == "clarify":
+            built = {
+                "plan_id": "plan-" + uuid.uuid4().hex[:12], "goal": question,
+                "route": "clarify", "need_tool": False,
+                "budget": {},
+                "tasks": [{"task_id": "clarify", "kind": "answer.clarify",
+                           "depends_on": [], "status": "pending"}],
+            }
+        else:
+            tool = "industrial" if active_route == "industrial" else "rag" if active_route == "rag" else "sql"
+            built = {
+                "plan_id": "plan-" + uuid.uuid4().hex[:12], "goal": question,
+                "route": active_route, "need_tool": True,
+                "budget": ({"max_repair": 1, "top_k": max(5, len(document_refs or [])),
+                            "max_claims": 6, "max_output_tokens": 2200} if active_route == "rag" else
+                           {"max_repair": 2, "max_rows": 100, "sql_timeout_ms": 5000}),
+                "tasks": [{"task_id": tool, "kind": tool + ".query", "depends_on": [], "status": "pending"},
+                          {"task_id": "verify", "kind": "verify", "depends_on": [tool], "status": "pending"},
+                          {"task_id": "answer", "kind": "answer", "depends_on": ["verify"], "status": "pending"}],
+            }
+            if active_route == "industrial":
+                built["budget"] = {"max_rows": 1000, "sql_timeout_ms": 5000, "model_calls": 0}
+                built["tasks"] = [{"task_id": "requirements", "kind": "document.fields", "depends_on": []},
+                                  {"task_id": "production", "kind": "sql.fixed_query", "depends_on": ["requirements"]},
+                                  {"task_id": "compare", "kind": "rules.compare", "depends_on": ["production"]},
+                                  {"task_id": "answer", "kind": "answer.template", "depends_on": ["compare"]}]
+        if decision is not None and decision.get("_frame") is not None:
+            # Persisted with the plan so the resolution is replayable from /v1/runs/{id}.
+            built["resolution_frame"] = decision["frame"]
+        if intent_info is not None:
+            built["intent"] = intent_info
+        return built
+
+    def _persist_initial_run(
+        self,
+        question: str,
+        rule_route: str,
+        plan: dict,
+        conversation_id: str | None,
+    ) -> None:
+        with self.conn.cursor() as cur:
+            cur.execute("""INSERT INTO runs(run_id, question, status, plan, versions, conversation_id)
+                           VALUES (%s,%s,'PLANNED',%s,%s,%s)""",
+                        (self.run_id, question, Json(plan),
+                         Json({"prompt": RAG_PROMPT_VERSION if rule_route == "rag" else PROMPT_VERSION}),
+                         conversation_id))
+        if conversation_id:
+            # Session bookkeeping is best-effort and deliberately AFTER the run row is committed
+            # (this connection is autocommit). The hook opens its OWN connection on the write DSN,
+            # so it cannot touch self.conn's transaction, and every failure — including this file
+            # running before ``datamind.sessions`` ships — is swallowed: the answer the user already
+            # paid for must never depend on whether the session title got refreshed.
+            try:
+                from .sessions import touch as touch_session
+                touch_session(conversation_id, question, _write_dsn())
+            except Exception:
+                logging.exception("Session touch failed for run %s / session %s", self.run_id, conversation_id)
+        self._event("run.started", "orchestrator", "succeeded", input_summary={"question_length": len(question)})
+
+    def _analyze_and_record_intent(
+        self,
+        question: str,
+        *,
+        mode: str,
+        rule_route: str,
+        database_sources: list[str] | None,
+        document_collections: list[str] | None,
+        document_refs: list[dict] | None,
+        history: list[dict],
+        decision: dict | None,
+        resolution_frame,
+        use_live_llm: bool,
+        intent_analyzer,
+    ) -> tuple[dict, dict]:
+        intent_decision = analyze_intent(
+            question,
+            mode=mode,
+            rule_route=rule_route,
+            allowed_sources=database_sources,
+            allowed_collections=document_collections,
+            document_refs=document_refs,
+            history=history,
+            resolution_frame=resolution_frame,
+            use_llm=use_live_llm,
+            analyzer=intent_analyzer,
+        )
+        route = intent_decision["route"]
+        plan = self._build_plan(
+            question, route, document_refs=document_refs, decision=decision, intent_info=intent_decision
+        )
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "UPDATE runs SET plan=%s, versions=%s WHERE run_id=%s",
+                (Json(plan),
+                 Json({"prompt": (DIRECT_PROMPT_VERSION if route == "direct"
+                                  else RAG_PROMPT_VERSION if route == "rag"
+                                  else PROMPT_VERSION),
+                       "intent_prompt": INTENT_PROMPT_VERSION}),
+                 self.run_id),
+            )
+        self._event(
+            "intent.analyzed",
+            "intent_router",
+            "succeeded",
+            output_summary={
+                "intent": intent_decision["intent"],
+                "need_tool": intent_decision["need_tool"],
+                "route": route,
+                "suggested_source": intent_decision.get("suggested_source"),
+                "reason": intent_decision["reason"],
+                "analyzer": intent_decision["analyzer"],
+                "model_used": intent_decision["model_used"],
+            },
+        )
+        return intent_decision, plan
+
+    def _run_sql(
+        self,
+        question: str,
+        plan: dict,
+        sources: list[str],
+        decision: dict | None,
+        intent_decision: dict,
+        *,
+        generator=None,
+        history: list[dict] | None = None,
+        resolution_frame=None,
+        use_live_llm: bool = False,
+        answer_synthesizer=None,
+    ) -> dict:
+        if not sources or any(s not in DATABASE_SOURCES for s in sources):
+            return self._finish("FAILED_WITH_EVIDENCE", "当前请求范围不允许访问该数据源。",
+                                "insufficient", error_code="SOURCE_NOT_ALLOWED")
+        requested_source = sources[0] if len(sources) == 1 else None
+        if decision is not None and decision["scope_from_frame"]:
+            # Precedence: an *inherited* source proposal outranks the default scope, so the
+            # existing allow-list check below can refuse it when this request forbids it.
+            requested_source = decision["source"]
+        elif requested_source is None and intent_decision.get("suggested_source") in sources:
+            requested_source = intent_decision["suggested_source"]
+        source = source_for(question, requested_source)
+        if source not in sources:
+            return self._finish("FAILED_WITH_EVIDENCE", "当前请求范围不允许访问该数据源。",
+                                "insufficient", error_code="SOURCE_NOT_ALLOWED")
+        catalog = Catalog(_read_dsn(), source)
+        frame = query_frame(question, catalog, catalog.retrieve(question)["candidates"])
+        self._event("query.parsed", "query_understanding", "succeeded", output_summary=frame)
+        self._event("plan.created", "planner", "succeeded",
+                    output_summary={"plan_id": plan["plan_id"], "tasks": plan["tasks"], "source_id": source})
+        with self.conn.cursor() as cur:
+            cur.execute("UPDATE runs SET status='EXECUTING', versions=%s WHERE run_id=%s",
+                        (Json({"schema": catalog.snapshot_id, "prompt": 'industrial-sql-v1' if source == 'demo_industrial' else PROMPT_VERSION,
+                               "model": settings().get("NEW_API_MODEL"),
+                               "protocol": settings().get("NEW_API_PROTOCOL"),
+                               "profile": settings().get("MODEL_PROFILE_NAME")}), self.run_id))
+        self._event("tool.started", "sql_agent", "running", tool_name="nl2sql",
+                    input_summary={"source_id": source, "snapshot_id": catalog.snapshot_id})
+        ask_kwargs = {"generator": generator, "run_id": self.run_id}
+        # Only a non-empty transcript changes the call; an absent/empty one keeps the exact
+        # pre-multi-turn invocation (and prompt) unchanged.
+        if history:
+            ask_kwargs["history"] = history
+        if resolution_frame is not None and resolution_frame.inherited_from_turn is not None:
+            # A frame that actually resolved a slot from the transcript is handed to the
+            # engine (clarification gate + inherited source). It never enters the prompt.
+            ask_kwargs["frame"] = resolution_frame
+        result = ask(question, source, **ask_kwargs)
+        if result["status"] == "clarification_required":
+            raw_clarification = result["clarification"]
+            clarification_msg = format_clarification_answer(
+                question, raw_clarification,
+                natural=use_live_llm or answer_synthesizer is not None,
+            )
+            return self._finish("NEEDS_CLARIFICATION", clarification_msg, "insufficient",
+                                error_code="AMBIGUOUS_QUERY", question=question,
+                                missing_slots=rule_slots_for_answer(raw_clarification))
+        if result["status"] != "completed":
+            code = result.get("error_code", "SQL_EXECUTION_ERROR")
+            self._event("verification.failed", "verification_agent", "failed",
+                        output_summary={"attempts": result.get("attempts", [])}, error_code=code)
+            message = MODEL_ERROR_MESSAGES.get(code, f"查询未能完成，错误码：{code}。")
+            return self._finish("FAILED_WITH_EVIDENCE", message, "insufficient", error_code=code)
+        self._event("sql.validated", "sql_guard", "succeeded",
+                    output_summary={"sql_hash": result["sql_hash"], "tables": result["tables"]})
+        self._event("sql.executed", "sql_agent", "succeeded", tool_name="postgresql",
+                    output_summary={"row_count": result["row_count"], "elapsed_ms": result["elapsed_ms"],
+                                    "sql_hash": result["sql_hash"]})
+        fallback_answer = _result_answer(result)
+        if source == 'demo_industrial':
+            fallback_answer += '\n' + result['semantic_contract']
+        answer = fallback_answer
+        if use_live_llm or answer_synthesizer is not None:
+            synth = synthesize_sql_answer(
+                question, result, fallback_answer=fallback_answer,
+                intent=intent_decision, history=history,
+                use_llm=use_live_llm, synthesizer=answer_synthesizer,
+                on_delta=self._emit_delta if self.sink else None,
+            )
+            answer = synth["answer"]
+            if synth["synthesized"] or synth["fallback_reason"]:
+                self._event("answer.synthesized", "response_writer",
+                            "succeeded" if synth["synthesized"] else "warning",
+                            output_summary={"route": "sql", "synthesized": synth["synthesized"],
+                                            "grounded": synth["grounded"],
+                                            "fallback_reason": synth["fallback_reason"],
+                                            "model": synth.get("model"),
+                                            "elapsed_ms": synth.get("elapsed_ms")})
+        # A weak contract must not produce a strong label: `semantically_verified` is False
+        # for `time_scope_only` even when no finding fired, so such an answer is delivered
+        # but downgraded to `insufficient` instead of claiming `high` confidence.
+        verified = result.get("semantically_verified")
+        if verified is None:
+            verified = verification_passed(result["validator_findings"])
+        self._record_evidence(result, answer, verified)
+        self._event("verification.passed" if verified else "verification.failed", "verification_agent",
+                    "succeeded" if verified else "failed",
+                    output_summary={"sql_hash_matches": True, "row_count": result["row_count"],
+                                    "validator_findings": result["validator_findings"],
+                                    "verification_contract": result.get("verification_contract"),
+                                    "verification_reasons": result.get("verification_reasons")})
+        return self._finish("COMPLETED", answer,
+                            ("medium" if source == 'demo_industrial' else "high") if verified else "insufficient",
+                            result=result)
+
+    def _handle_run_exception(self, exc: Exception) -> dict:
+        if isinstance(exc, ValueError) and str(exc) == "DOCUMENT_SELECTION_NOT_SEARCHABLE":
+            # 与"版本/范围已变化"不同：文件存在且可见，但它没有可用切片，选中它只会
+            # 得到无证据的回答。如实说明，而不是返回一个空引用的"成功"答案。
+            return self._finish("FAILED_WITH_EVIDENCE",
+                                "所选文件尚未建立问答索引（没有可用于检索的切片），暂不可问答；请取消选择该文件后重试。",
+                                "insufficient", error_code=str(exc))
+        if isinstance(exc, ValueError) and str(exc).startswith("DOCUMENT_SELECTION_"):
+            return self._finish("FAILED_WITH_EVIDENCE", "选定文件的版本、状态或范围已变化，请刷新并重新选择。",
+                                "insufficient", error_code=str(exc))
+        if isinstance(exc, ValueError) and str(exc) == "COLLECTION_NOT_ALLOWED":
+            return self._finish("FAILED_WITH_EVIDENCE", "当前请求范围不允许访问该文档集合。",
+                                "insufficient", error_code="COLLECTION_NOT_ALLOWED")
+        logging.exception("DataMind Agent run %s failed", self.run_id)
+        self._event("verification.failed", "orchestrator", "failed", error_code="INTERNAL_ERROR")
+        return self._finish("FAILED_WITH_EVIDENCE", "服务执行失败，请检查运行记录。", "insufficient",
+                            error_code="INTERNAL_ERROR")
+
     def run(self, question: str, *, database_sources: list[str] | None = None,
             document_collections: list[str] | None = None, document_refs: list[dict] | None = None, mode: str = "auto",
             history: list[dict] | None = None, generator=None, rag_generator=None, retriever=None,
             cross_source_evidence: dict | None = None,
             conversation_id: str | None = None,
-            intent_analyzer=None, answer_synthesizer=None) -> dict:
+            intent_analyzer=None, answer_synthesizer=None,
+            enable_conversation_llm: bool | None = None) -> dict:
         """Run one request. ``history`` is optional client-supplied multi-turn context.
 
         A run may optionally be *attributed* to a persisted chat session via ``conversation_id``
@@ -449,19 +745,16 @@ class DataMindAgent:
             conversation_id = None
         history = normalize_history(history)
         sources = database_sources if database_sources is not None else list(DATABASE_SOURCES)
-        # Offline stubs/diagnostics inject a generator/evidence or patch the engine/provider
-        # directly; only invoke live conversational LLM layers on real unpatched runs.
-        engines_unpatched = (
-            ask is _ORIG_SQL_ASK
-            and ask_documents is _ORIG_RAG_ASK
-            and _sql_engine_mod.provider_chat is _providers_mod.chat
-            and _rag_engine_mod.provider_chat is _providers_mod.chat
+        effective_conv_llm = (
+            enable_conversation_llm
+            if enable_conversation_llm is not None
+            else self.enable_conversation_llm
         )
-        use_live_llm = (
-            generator is None
-            and rag_generator is None
-            and cross_source_evidence is None
-            and engines_unpatched
+        use_live_llm = _resolve_conversation_llm_enabled(
+            effective_conv_llm,
+            generator=generator,
+            rag_generator=rag_generator,
+            cross_source_evidence=cross_source_evidence,
         )
         # WP7: frame the turn *before* routing/clarification/retrieval. Only a history-bearing
         # request consults the frame, so a request without history keeps the pre-multi-turn path
@@ -477,66 +770,8 @@ class DataMindAgent:
         else:
             rule_route = route_for(question, mode)
 
-        def _build_plan(active_route: str, intent_info: dict | None = None) -> dict:
-            if active_route == "direct":
-                built = {
-                    "plan_id": "plan-" + uuid.uuid4().hex[:12], "goal": question,
-                    "route": "direct", "need_tool": False,
-                    "budget": {"max_output_tokens": 1200},
-                    "tasks": [{"task_id": "direct_reply", "kind": "llm.direct",
-                               "depends_on": [], "status": "pending"}],
-                }
-            elif active_route == "clarify":
-                built = {
-                    "plan_id": "plan-" + uuid.uuid4().hex[:12], "goal": question,
-                    "route": "clarify", "need_tool": False,
-                    "budget": {},
-                    "tasks": [{"task_id": "clarify", "kind": "answer.clarify",
-                               "depends_on": [], "status": "pending"}],
-                }
-            else:
-                tool = "industrial" if active_route == "industrial" else "rag" if active_route == "rag" else "sql"
-                built = {
-                    "plan_id": "plan-" + uuid.uuid4().hex[:12], "goal": question,
-                    "route": active_route, "need_tool": True,
-                    "budget": ({"max_repair": 1, "top_k": max(5, len(document_refs or [])),
-                                "max_claims": 6, "max_output_tokens": 2200} if active_route == "rag" else
-                               {"max_repair": 2, "max_rows": 100, "sql_timeout_ms": 5000}),
-                    "tasks": [{"task_id": tool, "kind": tool + ".query", "depends_on": [], "status": "pending"},
-                              {"task_id": "verify", "kind": "verify", "depends_on": [tool], "status": "pending"},
-                              {"task_id": "answer", "kind": "answer", "depends_on": ["verify"], "status": "pending"}],
-                }
-                if active_route == "industrial":
-                    built["budget"] = {"max_rows": 1000, "sql_timeout_ms": 5000, "model_calls": 0}
-                    built["tasks"] = [{"task_id": "requirements", "kind": "document.fields", "depends_on": []},
-                                      {"task_id": "production", "kind": "sql.fixed_query", "depends_on": ["requirements"]},
-                                      {"task_id": "compare", "kind": "rules.compare", "depends_on": ["production"]},
-                                      {"task_id": "answer", "kind": "answer.template", "depends_on": ["compare"]}]
-            if resolution_frame is not None:
-                # Persisted with the plan so the resolution is replayable from /v1/runs/{id}.
-                built["resolution_frame"] = decision["frame"]
-            if intent_info is not None:
-                built["intent"] = intent_info
-            return built
-
-        plan = _build_plan(rule_route)
-        with self.conn.cursor() as cur:
-            cur.execute("""INSERT INTO runs(run_id, question, status, plan, versions, conversation_id)
-                           VALUES (%s,%s,'PLANNED',%s,%s,%s)""",
-                        (self.run_id, question, Json(plan), Json({"prompt": RAG_PROMPT_VERSION if rule_route == "rag" else PROMPT_VERSION}),
-                         conversation_id))
-        if conversation_id:
-            # Session bookkeeping is best-effort and deliberately AFTER the run row is committed
-            # (this connection is autocommit). The hook opens its OWN connection on the write DSN,
-            # so it cannot touch self.conn's transaction, and every failure — including this file
-            # running before ``datamind.sessions`` ships — is swallowed: the answer the user already
-            # paid for must never depend on whether the session title got refreshed.
-            try:
-                from .sessions import touch as touch_session
-                touch_session(conversation_id, question, _write_dsn())
-            except Exception:
-                logging.exception("Session touch failed for run %s / session %s", self.run_id, conversation_id)
-        self._event("run.started", "orchestrator", "succeeded", input_summary={"question_length": len(question)})
+        plan = self._build_plan(question, rule_route, document_refs=document_refs, decision=decision)
+        self._persist_initial_run(question, rule_route, plan, conversation_id)
         try:
             if decision is not None and decision["error_code"]:
                 # An inherited scope proposal outside this request's scope: refuse (fail closed)
@@ -547,48 +782,23 @@ class DataMindAgent:
                 return self._finish("FAILED_WITH_EVIDENCE", message, "insufficient",
                                     error_code=decision["error_code"])
             if document_refs is not None and rule_route != 'rag':
-                return self._finish('FAILED_WITH_EVIDENCE','指定文件范围仅用于文档问答，请选择文档模式。',
-                                    'insufficient',error_code='DOCUMENT_SELECTION_MODE_INVALID')
+                return self._finish('FAILED_WITH_EVIDENCE', '指定文件范围仅用于文档问答，请选择文档模式。',
+                                    'insufficient', error_code='DOCUMENT_SELECTION_MODE_INVALID')
 
-            # Analyze user intent before deciding whether to invoke a tool.
-            intent_decision = analyze_intent(
+            intent_decision, plan = self._analyze_and_record_intent(
                 question,
                 mode=mode,
                 rule_route=rule_route,
-                allowed_sources=database_sources,
-                allowed_collections=document_collections,
+                database_sources=database_sources,
+                document_collections=document_collections,
                 document_refs=document_refs,
                 history=history,
+                decision=decision,
                 resolution_frame=resolution_frame,
-                use_llm=use_live_llm,
-                analyzer=intent_analyzer,
+                use_live_llm=use_live_llm,
+                intent_analyzer=intent_analyzer,
             )
             route = intent_decision["route"]
-            plan = _build_plan(route, intent_info=intent_decision)
-            with self.conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE runs SET plan=%s, versions=%s WHERE run_id=%s",
-                    (Json(plan),
-                     Json({"prompt": (DIRECT_PROMPT_VERSION if route == "direct"
-                                      else RAG_PROMPT_VERSION if route == "rag"
-                                      else PROMPT_VERSION),
-                           "intent_prompt": INTENT_PROMPT_VERSION}),
-                     self.run_id),
-                )
-            self._event(
-                "intent.analyzed",
-                "intent_router",
-                "succeeded",
-                output_summary={
-                    "intent": intent_decision["intent"],
-                    "need_tool": intent_decision["need_tool"],
-                    "route": route,
-                    "suggested_source": intent_decision.get("suggested_source"),
-                    "reason": intent_decision["reason"],
-                    "analyzer": intent_decision["analyzer"],
-                    "model_used": intent_decision["model_used"],
-                },
-            )
 
             if route == "direct":
                 return self._run_direct(
@@ -598,7 +808,8 @@ class DataMindAgent:
             if route == "clarify":
                 clarification_msg = intent_decision.get("clarification") or "能补充一点具体条件吗？这样我好更准确地帮你查。"
                 return self._finish("NEEDS_CLARIFICATION", clarification_msg, "insufficient",
-                                    error_code="AMBIGUOUS_QUERY")
+                                    error_code="AMBIGUOUS_QUERY", question=question,
+                                    missing_slots=intent_decision.get("missing_slots") or [])
             if route == "cross_source":
                 # WP2: the cross-source branch now runs the typed evidence-graph engine. It stays
                 # fail-closed — ``cross_source.run`` returns a stable error code whenever an evidence
@@ -624,110 +835,13 @@ class DataMindAgent:
                     intent=intent_decision, use_live_llm=use_live_llm,
                     answer_synthesizer=answer_synthesizer,
                 )
-            if not sources or any(s not in DATABASE_SOURCES for s in sources):
-                return self._finish("FAILED_WITH_EVIDENCE", "当前请求范围不允许访问该数据源。",
-                                    "insufficient", error_code="SOURCE_NOT_ALLOWED")
-            requested_source = sources[0] if len(sources) == 1 else None
-            if decision is not None and decision["scope_from_frame"]:
-                # Precedence: an *inherited* source proposal outranks the default scope, so the
-                # existing allow-list check below can refuse it when this request forbids it.
-                requested_source = decision["source"]
-            elif requested_source is None and intent_decision.get("suggested_source") in sources:
-                requested_source = intent_decision["suggested_source"]
-            source = source_for(question, requested_source)
-            if source not in sources:
-                return self._finish("FAILED_WITH_EVIDENCE", "当前请求范围不允许访问该数据源。",
-                                    "insufficient", error_code="SOURCE_NOT_ALLOWED")
-            catalog = Catalog(_read_dsn(), source)
-            frame = query_frame(question, catalog, catalog.retrieve(question)["candidates"])
-            self._event("query.parsed", "query_understanding", "succeeded", output_summary=frame)
-            self._event("plan.created", "planner", "succeeded",
-                        output_summary={"plan_id": plan["plan_id"], "tasks": plan["tasks"], "source_id": source})
-            with self.conn.cursor() as cur:
-                cur.execute("UPDATE runs SET status='EXECUTING', versions=%s WHERE run_id=%s",
-                            (Json({"schema": catalog.snapshot_id, "prompt": 'industrial-sql-v1' if source=='demo_industrial' else PROMPT_VERSION,
-                                   "model": settings().get("NEW_API_MODEL"),
-                                   "protocol": settings().get("NEW_API_PROTOCOL"),
-                                   "profile": settings().get("MODEL_PROFILE_NAME")}), self.run_id))
-            self._event("tool.started", "sql_agent", "running", tool_name="nl2sql",
-                        input_summary={"source_id": source, "snapshot_id": catalog.snapshot_id})
-            ask_kwargs = {"generator": generator, "run_id": self.run_id}
-            # Only a non-empty transcript changes the call; an absent/empty one keeps the exact
-            # pre-multi-turn invocation (and prompt) unchanged.
-            if history:
-                ask_kwargs["history"] = history
-            if resolution_frame is not None and resolution_frame.inherited_from_turn is not None:
-                # A frame that actually resolved a slot from the transcript is handed to the
-                # engine (clarification gate + inherited source). It never enters the prompt.
-                ask_kwargs["frame"] = resolution_frame
-            result = ask(question, source, **ask_kwargs)
-            if result["status"] == "clarification_required":
-                clarification_msg = format_clarification_answer(
-                    question, result["clarification"],
-                    natural=use_live_llm or answer_synthesizer is not None,
-                )
-                return self._finish("NEEDS_CLARIFICATION", clarification_msg, "insufficient",
-                                    error_code="AMBIGUOUS_QUERY")
-            if result["status"] != "completed":
-                code = result.get("error_code", "SQL_EXECUTION_ERROR")
-                self._event("verification.failed", "verification_agent", "failed",
-                            output_summary={"attempts": result.get("attempts", [])}, error_code=code)
-                message = MODEL_ERROR_MESSAGES.get(code, f"查询未能完成，错误码：{code}。")
-                return self._finish("FAILED_WITH_EVIDENCE", message, "insufficient", error_code=code)
-            self._event("sql.validated", "sql_guard", "succeeded",
-                        output_summary={"sql_hash": result["sql_hash"], "tables": result["tables"]})
-            self._event("sql.executed", "sql_agent", "succeeded", tool_name="postgresql",
-                        output_summary={"row_count": result["row_count"], "elapsed_ms": result["elapsed_ms"],
-                                        "sql_hash": result["sql_hash"]})
-            fallback_answer = _result_answer(result)
-            if source == 'demo_industrial':
-                fallback_answer += '\n' + result['semantic_contract']
-            answer = fallback_answer
-            if use_live_llm or answer_synthesizer is not None:
-                synth = synthesize_sql_answer(
-                    question, result, fallback_answer=fallback_answer,
-                    intent=intent_decision, history=history,
-                    use_llm=use_live_llm, synthesizer=answer_synthesizer,
-                    on_delta=self._emit_delta if self.sink else None,
-                )
-                answer = synth["answer"]
-                if synth["synthesized"] or synth["fallback_reason"]:
-                    self._event("answer.synthesized", "response_writer",
-                                "succeeded" if synth["synthesized"] else "warning",
-                                output_summary={"route": "sql", "synthesized": synth["synthesized"],
-                                                "grounded": synth["grounded"],
-                                                "fallback_reason": synth["fallback_reason"],
-                                                "model": synth.get("model"),
-                                                "elapsed_ms": synth.get("elapsed_ms")})
-            # A weak contract must not produce a strong label: `semantically_verified` is False
-            # for `time_scope_only` even when no finding fired, so such an answer is delivered
-            # but downgraded to `insufficient` instead of claiming `high` confidence.
-            verified = result.get("semantically_verified")
-            if verified is None:
-                verified = verification_passed(result["validator_findings"])
-            self._record_evidence(result, answer, verified)
-            self._event("verification.passed" if verified else "verification.failed", "verification_agent",
-                        "succeeded" if verified else "failed",
-                        output_summary={"sql_hash_matches": True, "row_count": result["row_count"],
-                                        "validator_findings": result["validator_findings"],
-                                        "verification_contract": result.get("verification_contract"),
-                                        "verification_reasons": result.get("verification_reasons")})
-            return self._finish("COMPLETED", answer, ("medium" if source=='demo_industrial' else "high") if verified else "insufficient", result=result)
+            return self._run_sql(
+                question, plan, sources, decision, intent_decision,
+                generator=generator, history=history, resolution_frame=resolution_frame,
+                use_live_llm=use_live_llm, answer_synthesizer=answer_synthesizer,
+            )
         except Exception as exc:
-            if isinstance(exc, ValueError) and str(exc) == "DOCUMENT_SELECTION_NOT_SEARCHABLE":
-                # 与"版本/范围已变化"不同：文件存在且可见，但它没有可用切片，选中它只会
-                # 得到无证据的回答。如实说明，而不是返回一个空引用的"成功"答案。
-                return self._finish("FAILED_WITH_EVIDENCE",
-                                    "所选文件尚未建立问答索引（没有可用于检索的切片），暂不可问答；请取消选择该文件后重试。",
-                                    "insufficient", error_code=str(exc))
-            if isinstance(exc, ValueError) and str(exc).startswith("DOCUMENT_SELECTION_"):
-                return self._finish("FAILED_WITH_EVIDENCE", "选定文件的版本、状态或范围已变化，请刷新并重新选择。", "insufficient", error_code=str(exc))
-            if isinstance(exc, ValueError) and str(exc) == "COLLECTION_NOT_ALLOWED":
-                return self._finish("FAILED_WITH_EVIDENCE", "当前请求范围不允许访问该文档集合。", "insufficient", error_code="COLLECTION_NOT_ALLOWED")
-            logging.exception("DataMind Agent run %s failed", self.run_id)
-            self._event("verification.failed", "orchestrator", "failed", error_code="INTERNAL_ERROR")
-            return self._finish("FAILED_WITH_EVIDENCE", "服务执行失败，请检查运行记录。", "insufficient",
-                                error_code="INTERNAL_ERROR")
+            return self._handle_run_exception(exc)
 
     def _run_cross_source(self, question, plan, sources, collections, evidence=None):
         """WP2: run the evidence-graph engine and persist the typed graph (best effort).
@@ -864,7 +978,9 @@ class DataMindAgent:
         try:
             scope=parse_question(question)
         except (ValueError,OverflowError):
-            return self._finish('NEEDS_CLARIFICATION','请明确一个零件编号（如 A102）、工序号和年月，并询问温度核验。','insufficient',error_code='INDUSTRIAL_SCOPE_REQUIRED')
+            return self._finish('NEEDS_CLARIFICATION','请明确一个零件编号（如 A102）、工序号和年月，并询问温度核验。',
+                                'insufficient',error_code='INDUSTRIAL_SCOPE_REQUIRED',
+                                question=question, missing_slots=[])
         self._event('query.parsed','query_understanding','succeeded',output_summary={'route':'industrial',**scope})
         self._event('plan.created','planner','succeeded',output_summary=plan)
         self._event('tool.started','industrial_agent','running',tool_name='industrial.compare')

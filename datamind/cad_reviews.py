@@ -1,10 +1,10 @@
 """Authenticated, version-bound association review overlays; never edit CAD source."""
 import copy
 import uuid
-import psycopg2
-from psycopg2.extras import Json,RealDictCursor
+from psycopg2.extras import Json
 from .auth import lock_identity
 from .cad_store import checked,digest,fail
+from .common.db import db_cursor
 from ingestion.cad_contract import eligible_features
 
 AUDIT_FIELDS=('review_id','request_id','document_id','document_version','feature_id','source_sha256',
@@ -60,7 +60,7 @@ def read_all(cur,row):
 
 
 def inspect(row,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         reviews=read_all(cur,row)
     snapshot=copy.deepcopy(row['bundle']['snapshot']);states=[];exclusions={}
     for f in snapshot['features']:
@@ -86,7 +86,7 @@ def inspect(row,dsn):
 
 def history(row,feature_id,dsn):
     feature(row,feature_id)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         records=read_all(cur,row).get(feature_id,[])
     return {'document_version':row['document_version'],'feature_id':feature_id,
             'reviews':[public(r) for r in records],'latest_review':public(records[-1]) if records else None}
@@ -95,7 +95,7 @@ def history(row,feature_id,dsn):
 def record(document_id,feature_id,payload,dsn,identity):
     payload=dict(payload);payload['reason']=payload['reason'].strip()
     if not payload['reason']:fail('CAD_REVIEW_REASON_REQUIRED',422)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'reviewer')
         for key in sorted(['cad-document:'+document_id,'cad-review-request:'+payload['request_id']]):
             cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(key,))

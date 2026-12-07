@@ -12,11 +12,8 @@ import re
 import threading
 import unicodedata
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
-
 from datamind.cache_paths import model_dir
-
+from .common.db import db_cursor, meta_read_dsn
 from .visibility import published_document_sql
 
 
@@ -51,8 +48,7 @@ def document_selection(refs: list[dict]) -> list[dict]:
 
 
 def meta_dsn() -> str:
-    return os.environ.get("DATAMIND_META_DSN") or (
-        "host=127.0.0.1 port=5432 dbname=datamind_meta user=readonly_user password=readonly_dev")
+    return meta_read_dsn()
 
 
 def normalize(text: str) -> str:
@@ -159,26 +155,24 @@ class KnowledgeRetriever:
                 hashlib.sha256(row["exact_text"].encode()).hexdigest() == row["content_hash"]]
 
     def _rows(self, collections: list[str]) -> list[dict]:
-        with psycopg2.connect(self.dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with db_cursor(self.dsn) as cur:
             return self._read_rows(cur, collections)
 
     def _selected_rows(self, collections: list[str], refs: list[dict]) -> tuple[list[dict], list[dict]]:
         ids = [ref["document_id"] for ref in refs]
-        with psycopg2.connect(self.dsn) as conn:
-            # The heads and their chunks must be read from the same database snapshot.
-            conn.set_session(isolation_level="REPEATABLE READ", readonly=True)
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
-                published = published_document_sql("document_assets", collections)
-                cur.execute(f"""SELECT document_id,doc_version AS document_version,sha256 AS source_sha256,
-                    parser_version,title,collection FROM document_assets
-                    WHERE document_id=ANY(%s) AND {published.text}""", (ids, *published.params))
-                heads = {row["document_id"]: dict(row) for row in cur.fetchall()}
-                if set(heads) != set(ids):
-                    raise ValueError("DOCUMENT_SELECTION_UNAVAILABLE")
-                if any(any(heads[ref["document_id"]][key] != value for key, value in ref.items()) for ref in refs):
-                    raise ValueError("DOCUMENT_SELECTION_CHANGED")
-                present: dict[str, int] = {}
-                rows = self._read_rows(cur, collections, ids, present=present)
+        # The heads and their chunks must be read from the same database snapshot.
+        with db_cursor(self.dsn, isolation_level="REPEATABLE READ", readonly=True) as cur:
+            published = published_document_sql("document_assets", collections)
+            cur.execute(f"""SELECT document_id,doc_version AS document_version,sha256 AS source_sha256,
+                parser_version,title,collection FROM document_assets
+                WHERE document_id=ANY(%s) AND {published.text}""", (ids, *published.params))
+            heads = {row["document_id"]: dict(row) for row in cur.fetchall()}
+            if set(heads) != set(ids):
+                raise ValueError("DOCUMENT_SELECTION_UNAVAILABLE")
+            if any(any(heads[ref["document_id"]][key] != value for key, value in ref.items()) for ref in refs):
+                raise ValueError("DOCUMENT_SELECTION_CHANGED")
+            present: dict[str, int] = {}
+            rows = self._read_rows(cur, collections, ids, present=present)
         snapshots = []
         for ref in refs:
             entries = [{key: row.get(key) for key in ("chunk_id", "content_hash", "document_version",

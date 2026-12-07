@@ -53,6 +53,10 @@ RUNS_PAGE = FRONTEND / 'views' / 'RunsPage.vue'
 # ══════════════════════════════════════════════════════════════════════════
 
 def read(path):
+    if path == FRONTEND / 'api' / 'types.ts':
+        types_dir = FRONTEND / 'api' / 'types'
+        if types_dir.is_dir():
+            return '\n'.join(p.read_text(encoding='utf-8') for p in sorted(types_dir.glob('*.ts')))
     return path.read_text(encoding='utf-8')
 
 

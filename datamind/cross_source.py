@@ -35,6 +35,8 @@ from zoneinfo import ZoneInfo
 
 from . import binding as binding_mod
 from . import evidence_graph as graph_mod
+from .common.db import meta_read_dsn
+from .common.errors import sha256_text
 from .evidence_graph import EvidenceGraph, detect_conflicts, unresolved
 
 CROSS_SOURCE_VERSION = 'cross-source-v1'
@@ -82,7 +84,7 @@ class CrossSourceError(ValueError):
 # ---------------------------------------------------------------- small helpers
 
 def _sha(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+    return sha256_text(text)
 
 
 def _as_dict(row, columns):
@@ -1112,9 +1114,7 @@ def load_authority_rules(dsn=None) -> list[dict]:
     import psycopg2
     from psycopg2.extras import RealDictCursor
     if dsn is None:
-        from .sql_engine import settings
-        dsn = settings().get('DATAMIND_META_DSN') or (
-            'host=127.0.0.1 port=5432 dbname=datamind_meta user=readonly_user password=readonly_dev')
+        dsn = meta_read_dsn()
     with psycopg2.connect(dsn) as conn:
         conn.set_session(readonly=True)
         with conn.cursor(cursor_factory=RealDictCursor) as cur:

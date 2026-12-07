@@ -28,21 +28,21 @@ def hit():
 
 class StoredProxyChainTests(unittest.TestCase):
     def test_settings_carries_the_stored_proxy(self):
-        with patch.object(sql_engine, 'active_profile', return_value=STORED):
+        with patch('datamind.common.config.active_profile', return_value=STORED):
             self.assertEqual(sql_engine.settings()['NEW_API_PROXY'], PROXY)
 
     def test_model_profile_exposes_the_proxy(self):
-        with patch.object(sql_engine, 'active_profile', return_value=STORED):
+        with patch('datamind.common.config.active_profile', return_value=STORED):
             self.assertEqual(sql_engine.model_profile()['proxy'], PROXY)
 
     def test_absence_of_a_proxy_is_an_empty_string_not_none(self):
         # make_client does `(profile.get("proxy") or "").strip()`, so None and "" behave
         # the same; the contract is asserted so a caller never has to guess.
-        with patch.object(sql_engine, 'active_profile', return_value={}):
+        with patch('datamind.common.config.active_profile', return_value={}):
             self.assertEqual(sql_engine.model_profile()['proxy'], '')
 
     def test_environment_proxy_is_still_honoured_without_a_stored_profile(self):
-        with patch.object(sql_engine, 'active_profile', return_value={}), \
+        with patch('datamind.common.config.active_profile', return_value={}), \
                 patch.dict('os.environ', {'NEW_API_PROXY': 'http://env.example.com:3128'}, clear=False):
             self.assertEqual(sql_engine.model_profile()['proxy'], 'http://env.example.com:3128')
 
@@ -55,7 +55,7 @@ class QuestionPathProxyTests(unittest.TestCase):
             captured['profile'] = profile
             return {'ok': True, 'text': '{"claims": []}'}
 
-        with patch.object(sql_engine, 'active_profile', return_value=STORED), \
+        with patch('datamind.common.config.active_profile', return_value=STORED), \
                 patch.object(rag_engine, 'provider_chat', side_effect=fake_chat):
             rag_engine._draft('退款条件', [hit()])
         self.assertEqual(captured['profile']['proxy'], PROXY)

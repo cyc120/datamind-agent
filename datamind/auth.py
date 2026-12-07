@@ -9,8 +9,9 @@ import secrets
 import uuid
 
 from fastapi import HTTPException
-import psycopg2
-from psycopg2.extras import RealDictCursor
+
+from .common.db import db_cursor
+from .common.errors import raise_api_error
 
 COOKIE = 'datamind_session'
 SESSION_SECONDS = 8*60*60
@@ -71,7 +72,7 @@ def demo_identity() -> dict:
 
 def ensure_demo_user(dsn):
     """Idempotently keep a real admin row so audit columns and joins stay valid."""
-    with psycopg2.connect(dsn) as conn,conn.cursor() as cur:
+    with db_cursor(dsn, dict_rows=False) as cur:
         cur.execute('''INSERT INTO auth_users(user_id,username,display_name,password_hash,roles)
             VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING''',
             (DEMO_USER_ID,DEMO_USERNAME,DEMO_DISPLAY,password_hash(secrets.token_urlsafe(24)),['admin']))
@@ -89,7 +90,7 @@ def _demo_identity(request,dsn,mutation,*,provision=True):
 
 
 def fail(code, status=401):
-    raise HTTPException(status, detail={'error_code':code})
+    raise_api_error(code, status)
 
 
 def password_hash(password):
@@ -119,7 +120,7 @@ def provision(username,display_name,password,roles,dsn):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{2,63}',username):raise ValueError('INVALID_USERNAME')
     if not display_name.strip() or len(display_name)>120 or not roles or not set(roles)<=ROLES:raise ValueError('INVALID_USER_PROFILE')
     user_id='user-'+uuid.uuid4().hex[:24]
-    with psycopg2.connect(dsn) as conn,conn.cursor() as cur:
+    with db_cursor(dsn, dict_rows=False) as cur:
         cur.execute('INSERT INTO auth_users(user_id,username,display_name,password_hash,roles) VALUES (%s,%s,%s,%s,%s)',
                     (user_id,username,display_name.strip(),password_hash(password),sorted(set(roles))))
     return user_id
@@ -148,7 +149,7 @@ def login(request,username,password,dsn):
     client=request.client.host if request.client else 'unknown'
     buckets=sorted(hashlib.sha256(s.encode()).hexdigest() for s in ('client:'+client,'user:'+username.casefold()))
     token=None;blocked=False
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         for bucket in buckets:
             cur.execute('INSERT INTO auth_login_limits(bucket) VALUES (%s) ON CONFLICT DO NOTHING',(bucket,))
             cur.execute("UPDATE auth_login_limits SET failures=0,window_start=now() WHERE bucket=%s AND window_start<now()-interval '15 minutes'",(bucket,))
@@ -181,7 +182,7 @@ def current(request,dsn,*,required=False,permission=None,mutation=False,provisio
         if demo:return _demo_identity(request,dsn,mutation,provision=provision_demo)
         if required:fail('LOGIN_REQUIRED')
         return None
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT u.user_id,u.username,u.display_name,u.roles,s.csrf_token FROM auth_sessions s
             JOIN auth_users u USING(user_id) WHERE s.token_hash=%s AND s.revoked_at IS NULL
             AND s.expires_at>now() AND u.active''',(hashlib.sha256(token.encode()).hexdigest(),))
@@ -222,7 +223,7 @@ def logout(request,dsn):
     user=current(request,dsn,required=True,mutation=True)
     token=request.cookies.get(COOKIE)
     if token:
-        with psycopg2.connect(dsn) as conn,conn.cursor() as cur:
+        with db_cursor(dsn, dict_rows=False) as cur:
             cur.execute('UPDATE auth_sessions SET revoked_at=now() WHERE token_hash=%s',
                         (hashlib.sha256(token.encode()).hexdigest(),))
     return user

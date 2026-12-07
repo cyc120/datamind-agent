@@ -1,16 +1,16 @@
 """Separate local field approvals bound to a confirmed authenticated review."""
 import hashlib
 import uuid
-import psycopg2
-from psycopg2.extras import Json, RealDictCursor
+from psycopg2.extras import Json
 from fastapi import HTTPException
 from ingestion.facts import payload_hash
 from .auth import lock_identity
+from .common.db import db_cursor
 from .visibility import is_published
 
 
 def history(document_id,fact_id,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('''SELECT approval_id,request_id,document_id,fact_id,document_version,source_sha256,parser_version,
             payload_sha256,review_id,previous_approval_id,decision,approver_user_id,approver_label,approver_roles,
             reason,created_at FROM document_fact_approvals WHERE document_id=%s AND fact_id=%s
@@ -20,7 +20,7 @@ def history(document_id,fact_id,dsn):
 
 def record(document,fact,source,request,dsn,*,identity):
     def reject(code):raise HTTPException(409,detail={'error_code':code})
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'approver')
         request=dict(request,approver_user_id=actor['user_id'],approver_label=actor['display_name'],approver_roles=actor['roles'])
         cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('fact-approval-request:'+request['request_id'],))

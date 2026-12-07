@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from datamind import ablation
+from evals import ablation
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))

@@ -7,9 +7,10 @@ import time
 import unicodedata
 from typing import Callable
 
+from .common.config import model_profile
+from .common.history import history_prompt_block, normalize_history
 from .knowledge import KnowledgeRetriever, normalize
 from .providers import chat as provider_chat, diagnostics_of, model_error, with_reply_diagnostics
-from .sql_engine import history_prompt_block, model_profile, normalize_history
 
 
 PROMPT_VERSION = "rag-v4-ocr-provenance"

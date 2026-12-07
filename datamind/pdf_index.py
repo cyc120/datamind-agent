@@ -19,6 +19,8 @@ from psycopg2.extras import Json, RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import pdf_publications as registry
+from .common.db import db_connection, db_cursor
+from .common.errors import raise_api_error
 from ingestion import pdf_prepare as prepared
 
 LEASE_SECONDS=120
@@ -41,8 +43,8 @@ class PublicationRequest(BaseModel):
     previous_publication_id: Annotated[str,Field(pattern=r'^pdf-pub-[a-f0-9]{32}$')] | None
 
 
-def fail(code,status=409):
-    raise HTTPException(status,detail={'error_code':code})
+def fail(code, status=409):
+    raise_api_error(code, status)
 
 
 def _vectors():
@@ -197,7 +199,7 @@ def _baseline(cur,row,locked=False):
 def submit(payload,dsn,identity):
     request=_payload(payload)
     # Resolve owner/payload reuse before potentially reading a different target.
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,request['document_id'],request['request_id']);actor=registry._identity(cur,identity)
         cur.execute('SELECT * FROM pdf_knowledge_requests WHERE request_id=%s',(request['request_id'],));prior=cur.fetchone()
         if prior:
@@ -205,7 +207,7 @@ def submit(payload,dsn,identity):
             if prior['request_payload']!=request or prior['owner_user_id']!=actor['user_id']: fail('PDF_PUBLICATION_REQUEST_ID_REUSED')
     snapshot=registry.read_version(request['document_id'],dsn,request['document_version'])
     if snapshot['manifest_sha256']!=request['expected_manifest_sha256']: fail('PDF_PUBLICATION_SNAPSHOT_SELECTION_CHANGED')
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,request['document_id'],request['request_id']);actor=registry._identity(cur,identity)
         cur.execute('SELECT * FROM pdf_knowledge_requests WHERE request_id=%s',(request['request_id'],));prior=cur.fetchone()
         if prior:
@@ -231,7 +233,7 @@ def submit(payload,dsn,identity):
 
 def _row(dsn,publication_id):
     if not isinstance(publication_id,str) or not _PUB.fullmatch(publication_id): fail('PDF_PUBLICATION_ID_INVALID',422)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur: return _load(cur,publication_id)
+    with db_cursor(dsn) as cur: return _load(cur,publication_id)
 
 
 def poll(publication_id,dsn):
@@ -243,7 +245,7 @@ def listing(dsn,limit=20,offset=0):
     # Plans are bounded individually but may still be large. A server-side
     # cursor avoids buffering a full page of vector JSON in libpq/Python.
     publications=[];has_more=False
-    with psycopg2.connect(dsn) as conn,conn.cursor(name='pdf_index_list_'+uuid.uuid4().hex,cursor_factory=RealDictCursor) as cur:
+    with db_connection(dsn) as conn, conn.cursor(name='pdf_index_list_'+uuid.uuid4().hex,cursor_factory=RealDictCursor) as cur:
         cur.itersize=1
         cur.execute('SELECT * FROM pdf_knowledge_requests ORDER BY created_at DESC,publication_id LIMIT %s OFFSET %s',(limit+1,offset))
         for position,row in enumerate(cur):
@@ -256,7 +258,7 @@ def listing(dsn,limit=20,offset=0):
 @_busy
 def retry(publication_id,dsn,identity):
     selected=_row(dsn,publication_id)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,selected['document_id']);registry._identity(cur,identity);row=_load(cur,publication_id,locked=True)
         actor=registry._identity(cur,identity)
         if row['owner_user_id']!=actor['user_id']: fail('PDF_PUBLICATION_OWNER_REQUIRED',403)
@@ -291,8 +293,7 @@ def read_chunks(publication_id,dsn,*,client=None):
 
 def _current_selection(document_id,dsn):
     if not isinstance(document_id,str) or not registry._DOC.fullmatch(document_id): fail('PDF_DOCUMENT_ID_INVALID',422)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
-        conn.set_session(isolation_level='REPEATABLE READ')
+    with db_cursor(dsn, isolation_level='REPEATABLE READ') as cur:
         publication_id=_head(cur,document_id)
         if publication_id is None: fail('PDF_PUBLICATION_HEAD_NOT_FOUND',404)
         row=_load(cur,publication_id)
@@ -318,7 +319,7 @@ def _lease(cur,claim):
 def _claim(dsn,publication_id=None):
     if publication_id is not None and (not isinstance(publication_id,str) or not _PUB.fullmatch(publication_id)):
         fail('PDF_PUBLICATION_ID_INVALID',422)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SET LOCAL lock_timeout=%s',(str(LOCK_SECONDS)+'s',))
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('pdf-knowledge-claim-cap',0))")
         cur.execute("SELECT publication_id,document_id FROM pdf_knowledge_requests WHERE status='running' AND lease_expires_at<=clock_timestamp() ORDER BY document_id,publication_id")
@@ -349,7 +350,7 @@ def _claim(dsn,publication_id=None):
 
 @_busy
 def _authorize(dsn,claim,*,baseline=False):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,claim['document_id']);registry._identity(cur,claim['identity']);row=_lease(cur,claim)
         if row is None: return None
         _db_target(cur,row,current=baseline)
@@ -364,7 +365,7 @@ def _authorize(dsn,claim,*,baseline=False):
 def _freeze_plan(dsn,claim,plan):
     encoded=prepared._canonical(plan)
     if len(encoded)>MAX_PLAN_BYTES: fail('PDF_VECTOR_PLAN_BYTE_LIMIT',422)
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,claim['document_id']);registry._identity(cur,claim['identity']);row=_lease(cur,claim)
         if row is None: return None
         _db_target(cur,row)
@@ -382,7 +383,7 @@ def _freeze_plan(dsn,claim,plan):
 
 @_busy
 def _publish(dsn,claim):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,claim['document_id']);registry._identity(cur,claim['identity']);row=_lease(cur,claim)
         if row is None: return False
         _db_target(cur,row,current=True);_baseline(cur,row,locked=True)
@@ -409,7 +410,7 @@ def _publish(dsn,claim):
 @_busy
 def _fail(dsn,claim,code):
     if not isinstance(code,str) or not _CODE.fullmatch(code): code='PDF_PUBLICATION_EXECUTION_FAILED'
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,claim['document_id']);row=_lease(cur,claim)
         if row is None: return False
         cur.execute("""UPDATE pdf_knowledge_requests SET status='failed',lease_token=NULL,lease_expires_at=NULL,
@@ -420,7 +421,7 @@ def _fail(dsn,claim,code):
 
 @_busy
 def _renew(dsn,claim):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         _lock(cur,claim['document_id']);row=_lease(cur,claim)
         if row is None: return False
         cur.execute("""UPDATE pdf_knowledge_requests SET lease_expires_at=clock_timestamp()+%s*interval '1 second'

@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from datamind import complexity
+from evals import complexity
 from scripts.eval_complexity import expectation_mismatches
 
 ROOT = Path(__file__).resolve().parents[1]

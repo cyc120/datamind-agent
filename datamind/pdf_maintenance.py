@@ -13,11 +13,11 @@ from __future__ import annotations
 
 from typing import Annotated
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import pdf_index as registry, pdf_vectors as vectors
+from .common.db import db_cursor
+from .common.errors import raise_api_error
 
 SCAN_BATCH = 256
 DELETE_BATCH = 256
@@ -38,14 +38,13 @@ def reclaim_payload(value):
 
 
 def fail(code, status=409):
-    from fastapi import HTTPException
-    raise HTTPException(status, detail={'error_code': code})
+    raise_api_error(code, status)
 
 
 def _publication_row(publication_id, dsn):
     if not isinstance(publication_id, str) or not vectors._ID.fullmatch(publication_id):
         fail('PDF_PUBLICATION_ID_INVALID', 422)
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SELECT * FROM pdf_knowledge_requests WHERE publication_id=%s', (publication_id,))
         row = cur.fetchone()
     if row is None:
@@ -72,7 +71,7 @@ def repair_publication(publication_id, dsn, *, client=None):
 
 def _referenced(dsn):
     """Union of referenced point ids per collection over every frozen plan."""
-    with psycopg2.connect(dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SELECT publication_id, vector_plan FROM pdf_knowledge_requests WHERE vector_plan IS NOT NULL')
         rows = cur.fetchall()
     by_collection = {}

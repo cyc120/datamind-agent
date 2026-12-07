@@ -15,6 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
+from .common.db import db_connection, meta_write_dsn
 from .providers import (ANTHROPIC, OPENAI, PROTOCOLS,
                         normalize_base_url as _normalize_base_url)
 
@@ -29,8 +30,7 @@ _table_ready = False
 
 
 def write_dsn() -> str:
-    return os.environ.get("DATAMIND_META_WRITE_DSN") or (
-        "host=127.0.0.1 port=5432 dbname=datamind_meta user=datamind_app password=datamind_app_dev")
+    return meta_write_dsn()
 
 
 def _ensure_schema(conn) -> None:
@@ -604,7 +604,7 @@ def _load_state(conn) -> dict:
 
 
 def list_profiles() -> dict:
-    with psycopg2.connect(write_dsn()) as conn:
+    with db_connection(write_dsn()) as conn:
         _ensure_schema(conn)
         state = _load_state(conn)
     items = [_clean_profile(item, existing=item) for item in state["items"]]
@@ -621,7 +621,7 @@ def _store_state(conn, state: dict) -> None:
 
 
 def save_profile(raw: dict) -> dict:
-    with psycopg2.connect(write_dsn()) as conn:
+    with db_connection(write_dsn()) as conn:
         _ensure_schema(conn)
         state = _load_state(conn)
         pid = (raw.get("id") or "").strip()
@@ -641,7 +641,7 @@ def save_profile(raw: dict) -> dict:
 
 
 def delete_profile(pid: str) -> bool:
-    with psycopg2.connect(write_dsn()) as conn:
+    with db_connection(write_dsn()) as conn:
         _ensure_schema(conn)
         state = _load_state(conn)
         before = len(state["items"])
@@ -653,7 +653,7 @@ def delete_profile(pid: str) -> bool:
 
 
 def activate_profile(pid: str) -> dict:
-    with psycopg2.connect(write_dsn()) as conn:
+    with db_connection(write_dsn()) as conn:
         _ensure_schema(conn)
         state = _load_state(conn)
         if not any(item.get("id") == pid for item in state["items"]):

@@ -355,7 +355,7 @@ def _ordinal_entity(turns, question: str):
 # ---------------------------------------------------------------------------------------------
 
 def _validated_history(history):
-    from .sql_engine import history_error, normalize_history
+    from .common.history import history_error, normalize_history
     code = history_error(history)
     if code:
         raise ValueError(code)

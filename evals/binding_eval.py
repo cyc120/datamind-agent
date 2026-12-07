@@ -27,7 +27,7 @@ mis-repair rate.  This module builds exactly that, and nothing else:
   produced here describes *mechanism behaviour under the frozen definitions*, never a real model's
   accuracy.  That boundary is written into the report and into ``docs/BINDING_ABLATION.md``.
 
-Metric arithmetic follows :mod:`datamind.ablation`: a zero denominator reports ``None`` (printed as
+Metric arithmetic follows :mod:`evals.ablation`: a zero denominator reports ``None`` (printed as
 ``N/A``), never ``0``.  Binding/conflict semantics are reused from :mod:`datamind.binding`,
 :mod:`datamind.evidence_graph` and :mod:`datamind.cross_source`.
 """
@@ -39,8 +39,8 @@ import re
 import time
 from pathlib import Path
 
-from . import binding as binding_mod
-from . import cross_source as cs
+from datamind import binding as binding_mod
+from datamind import cross_source as cs
 
 ROOT = Path(__file__).resolve().parents[1]
 TRAPS_PATH = ROOT / 'data/evaluation/binding_traps_v1.json'

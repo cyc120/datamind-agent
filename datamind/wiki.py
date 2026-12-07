@@ -62,6 +62,14 @@ import uuid
 
 from fastapi import HTTPException
 
+from .common.db import meta_read_dsn, meta_write_dsn
+from .common.errors import (
+    canonical_json as _common_canonical_json,
+    raise_api_error,
+    sha256_json as _common_sha256_json,
+    sha256_text as _common_sha256_text,
+)
+
 try:  # pragma: no cover - 见模块头 WHY 2：纯逻辑测试的解释器可能没有 psycopg2
     import psycopg2
     from psycopg2.extras import Json, RealDictCursor
@@ -159,9 +167,8 @@ APPEND_ONLY_SQLSTATE = {
 # ---------------------------------------------------------------------------
 
 def write_dsn() -> str:
-    """应用角色 DSN（默认值硬编码在模块内，照 `settings_store.py:33` / `agent.py:47-49`）。"""
-    return os.environ.get('DATAMIND_META_WRITE_DSN') or (
-        'host=127.0.0.1 port=5432 dbname=datamind_meta user=datamind_app password=datamind_app_dev')
+    """应用角色 DSN（委托给 ``datamind.common.db.meta_write_dsn``）。"""
+    return meta_write_dsn()
 
 
 def read_dsn() -> str:
@@ -169,8 +176,7 @@ def read_dsn() -> str:
 
     留这个函数只为与本目录其它模块同形，并让"只读角色读不到 Wiki 表"这条事实可被测试。
     """
-    return os.environ.get('DATAMIND_META_DSN') or (
-        'host=127.0.0.1 port=5432 dbname=datamind_meta user=readonly_user password=readonly_dev')
+    return meta_read_dsn()
 
 
 def wiki_dsn() -> str:
@@ -196,12 +202,7 @@ def _jsonb(value):
 
 def fail(code, status=409, *, message=None, hint=None):
     """稳定错误信封：`{"detail": {"error_code", "message", "hint"}}`（WIKI_API.md §8）。"""
-    detail = {'error_code': code}
-    if message is not None:
-        detail['message'] = message
-    if hint is not None:
-        detail['hint'] = hint
-    raise HTTPException(status, detail=detail)
+    raise_api_error(code, status, message=message, hint=hint)
 
 
 def error_code_of(exc):
@@ -274,18 +275,17 @@ def canonical_json(value) -> str:
     身份指纹必须与字典插入顺序无关（`comparison_key` 的输入来自调用方拼装），
     所以排序键是**语义要求**而不是格式偏好。
     """
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
-                      allow_nan=False)
+    return _common_canonical_json(value, allow_nan=False)
 
 
 def sha256_json(value) -> str:
     """规范 JSON 的 sha256，裸小写 hex64（指纹列一律不带 `sha256:` 前缀，021:229-232）。"""
-    return hashlib.sha256(canonical_json(value).encode('utf-8')).hexdigest()
+    return _common_sha256_json(value, allow_nan=False)
 
 
 def sha256_text(text: str) -> str:
     """正文摘要：`wiki_revisions.body_sha256` 是 sha256(body_markdown) 的裸 hex（021:778-779）。"""
-    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+    return _common_sha256_text(text)
 
 
 def with_sha256_prefix(hex64: str) -> str:

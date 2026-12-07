@@ -5,8 +5,7 @@ from dataclasses import dataclass
 from heapq import heappop, heappush
 import re
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
+from .common.db import db_cursor
 
 
 @dataclass(frozen=True)
@@ -23,7 +22,7 @@ class JoinEdge:
 class Catalog:
     def __init__(self, meta_dsn: str, source_id: str):
         self.source_id = source_id
-        with psycopg2.connect(meta_dsn) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        with db_cursor(meta_dsn) as cur:
             cur.execute("""
                 SELECT s.snapshot_id, s.catalog_version, d.database_name, d.schema_allowlist,
                        d.table_allowlist, d.access_mode, d.description

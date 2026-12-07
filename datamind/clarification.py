@@ -112,17 +112,30 @@ def rule_slots_for_answer(answer_text: str) -> list[str]:
     return [slot for pattern, slot in RULE_ANSWER_SLOT_PATTERNS if pattern.search(text)]
 
 
-def clarification_contract_for_answer(question: str, answer_text: str,
+def clarification_contract_for_slots(question: str,
+                                     missing_slots: list[str] | tuple[str, ...] | None,
                                      products: list[str] | None = None) -> dict:
-    """线上澄清响应的结构化投影。
-
-    只声明系统**确实问过**的槽位（由 clarify() 原文映射），不把检测器额外发现的槽位
-    算进线上契约——否则会谎报一个系统并未提出的追问。
-    """
-    slots = rule_slots_for_answer(answer_text)
+    """直接按结构化 ``missing_slots`` 生成澄清契约（不再依赖自然语言锚点词正则回解析）。"""
+    valid = set(SLOT_ORDER)
+    present = {slot for slot in (missing_slots or ()) if isinstance(slot, str) and slot in valid}
+    slots = [slot for slot in SLOT_ORDER if slot in present]
     return {
         "clarification_contract_version": CONTRACT_VERSION,
         "clarification_missing_slots": slots,
         "clarification_candidates": {slot: slot_candidates(slot, question, products) for slot in slots},
         "clarification_slot_questions": {slot: SLOT_QUESTIONS[slot] for slot in slots},
     }
+
+
+def clarification_contract_for_answer(question: str, answer_text: str,
+                                     products: list[str] | None = None, *,
+                                     missing_slots: list[str] | tuple[str, ...] | None = None) -> dict:
+    """线上澄清响应的结构化投影。
+
+    优先使用调用方直接传入的结构化 ``missing_slots``；未显式传入时才回退到规则话术
+    映射 ``rule_slots_for_answer(answer_text)``（兼容离线评测与旧调用面）。只声明系统
+    确实问过的槽位，不把检测器额外发现的槽位混入线上契约。
+    """
+    if missing_slots is not None:
+        return clarification_contract_for_slots(question, missing_slots, products)
+    return clarification_contract_for_slots(question, rule_slots_for_answer(answer_text), products)

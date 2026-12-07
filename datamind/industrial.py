@@ -7,8 +7,7 @@ from pathlib import Path
 import re
 import time
 
-import psycopg2
-from psycopg2.extras import RealDictCursor
+from .common.db import db_cursor
 from .field_store import read_verified_facts
 from .industrial_rules import RULE_VERSION, evaluate
 from .authority import load as load_authority, basis_valid, resolve as resolve_authority
@@ -43,38 +42,36 @@ def parse_question(question):
 def run(question, *, dsn, on_step=None, apply_authority=True):
     started=time.perf_counter();params=parse_question(question);step=on_step or (lambda *_:None)
     # Evidence and production data are scoped to the synthetic industrial source only.
-    with psycopg2.connect(dsn) as conn:
-        conn.set_session(readonly=True,isolation_level='REPEATABLE READ')
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SET LOCAL statement_timeout='5s'")
-            cur.execute("SELECT dataset_version,seed_sha256,pdf_sha256,provenance FROM demo_industrial.dataset_manifest WHERE dataset_version='industrial-demo-v1'")
-            manifest=cur.fetchone()
-            if not manifest: raise ValueError('INDUSTRIAL_DATA_NOT_READY')
-            # The publish gate itself, restricted to the synthetic industrial collection by the
-            # caller. It used to be spelled out here as a fourth copy of the condition; the
-            # policy layer now owns that spelling (see docs/DEPLOYMENT_BOUNDARIES.md §8).
-            gate = published_document_sql('document_assets', ('industrial_demo',))
-            cur.execute(f"SELECT * FROM document_assets WHERE {gate.text} ORDER BY document_id",
-                        gate.params)
-            docs=[dict(d) for d in cur.fetchall()]
-            facts=[]
-            for doc in docs:
-                path=Path(doc.get('object_uri') or '').resolve()
-                if not path.is_relative_to(ROOT/'data/industrial_demo') or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=doc['sha256']:
-                    raise ValueError('SOURCE_VERSION_MISMATCH')
-                for fact in read_verified_facts(doc,path,dsn,usable_only=True):
-                    if fact['metric']=='holding_temperature':
-                        facts.append({**fact,'title':doc['title'],'collection':doc['collection'],
-                                      'source_url':f'/v1/documents/{doc["document_id"]}/file',
-                                      'page_url':f'/v1/documents/{doc["document_id"]}/pages/{fact["evidence_refs"][0]["page_no"]}'})
-            requirements=[f for f in facts if f['fact_kind']=='requirement']
-            reports=[f for f in facts if f['fact_kind']=='measurement']
-            step('requirements.loaded',{'fact_count':len(requirements),'source_sha256':manifest['pdf_sha256'],'scope':params})
-            cur.execute(SQL,(params['part_id'],params['operation_no'],params['start'],params['end']))
-            raw_rows=plain([dict(r) for r in cur.fetchall()])
-            authority_rules=load_authority(cur) if apply_authority else []
-            for rule in authority_rules:
-                rule['basis_valid']=rule['payload_valid'] and basis_valid(cur,rule['payload']['basis'])
+    with db_cursor(dsn, isolation_level='REPEATABLE READ', readonly=True) as cur:
+        cur.execute("SET LOCAL statement_timeout='5s'")
+        cur.execute("SELECT dataset_version,seed_sha256,pdf_sha256,provenance FROM demo_industrial.dataset_manifest WHERE dataset_version='industrial-demo-v1'")
+        manifest=cur.fetchone()
+        if not manifest: raise ValueError('INDUSTRIAL_DATA_NOT_READY')
+        # The publish gate itself, restricted to the synthetic industrial collection by the
+        # caller. It used to be spelled out here as a fourth copy of the condition; the
+        # policy layer now owns that spelling (see docs/DEPLOYMENT_BOUNDARIES.md §8).
+        gate = published_document_sql('document_assets', ('industrial_demo',))
+        cur.execute(f"SELECT * FROM document_assets WHERE {gate.text} ORDER BY document_id",
+                    gate.params)
+        docs=[dict(d) for d in cur.fetchall()]
+        facts=[]
+        for doc in docs:
+            path=Path(doc.get('object_uri') or '').resolve()
+            if not path.is_relative_to(ROOT/'data/industrial_demo') or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=doc['sha256']:
+                raise ValueError('SOURCE_VERSION_MISMATCH')
+            for fact in read_verified_facts(doc,path,dsn,usable_only=True):
+                if fact['metric']=='holding_temperature':
+                    facts.append({**fact,'title':doc['title'],'collection':doc['collection'],
+                                  'source_url':f'/v1/documents/{doc["document_id"]}/file',
+                                  'page_url':f'/v1/documents/{doc["document_id"]}/pages/{fact["evidence_refs"][0]["page_no"]}'})
+        requirements=[f for f in facts if f['fact_kind']=='requirement']
+        reports=[f for f in facts if f['fact_kind']=='measurement']
+        step('requirements.loaded',{'fact_count':len(requirements),'source_sha256':manifest['pdf_sha256'],'scope':params})
+        cur.execute(SQL,(params['part_id'],params['operation_no'],params['start'],params['end']))
+        raw_rows=plain([dict(r) for r in cur.fetchall()])
+        authority_rules=load_authority(cur) if apply_authority else []
+        for rule in authority_rules:
+            rule['basis_valid']=rule['payload_valid'] and basis_valid(cur,rule['payload']['basis'])
     if len(raw_rows)>1000: raise ValueError('INDUSTRIAL_ROW_LIMIT')
     snapshot=hashlib.sha256(json.dumps(raw_rows,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     step('sql.executed',{'row_count':len(raw_rows),'sql_hash':hashlib.sha256(SQL.encode()).hexdigest(),'snapshot':snapshot,

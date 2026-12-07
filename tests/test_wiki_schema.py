@@ -84,9 +84,9 @@ class WikiSchemaMigrationTest(unittest.TestCase):
     def test_the_next_migration_number_is_021_wiki_knowledge(self):
         names = sorted(p.name for p in MIGRATIONS.glob('*.sql'))
         self.assertIn('021_wiki_knowledge.sql', names)
-        self.assertEqual(names[-1], '021_wiki_knowledge.sql',
-                         '021 必须是最后一个迁移编号')
-        self.assertEqual(names[-2], '020_chat_sessions.sql')
+        idx_020 = names.index('020_chat_sessions.sql')
+        idx_021 = names.index('021_wiki_knowledge.sql')
+        self.assertEqual(idx_021, idx_020 + 1, '021 必须紧跟 020_chat_sessions.sql 之后')
         self.assertTrue(MIGRATION.is_file())
 
     def test_every_create_is_if_not_exists_so_the_file_can_be_replayed(self):

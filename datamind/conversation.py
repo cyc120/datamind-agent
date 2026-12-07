@@ -24,24 +24,34 @@ Design discipline
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 import json
 import logging
 import os
 import re
 import time
-import unicodedata
 from typing import Callable
 
 from .clarification import SLOT_ORDER, SLOT_QUESTIONS
+from .common.config import model_profile
+from .common.history import history_prompt_block
+from .conversation_verify import (
+    _CITATION_MARKER_RE,
+    _EMBEDDED_NUMBER_RE,
+    _NUMBER_RE,
+    _chinese_question_decimals,
+    _decimals_in_text,
+    _strip_markdown_list_ordinals,
+    _to_decimal,
+    verify_abstain_synthesis,
+    verify_rag_synthesis,
+    verify_sql_synthesis,
+)
 from .providers import chat as provider_chat, chat_stream as provider_chat_stream
 from .sql_engine import (
     CLARIFY_REFUND_METRIC,
     CLARIFY_TIME_RANGE,
     CLARIFY_WRITE_REFUSAL,
     clarify as rule_clarify,
-    history_prompt_block,
-    model_profile,
 )
 
 INTENT_PROMPT_VERSION = "intent-v1"
@@ -82,20 +92,6 @@ _DOMAIN_SIGNAL_RE = re.compile(
     r"20\d{2}|去年|今年|本月|上个月|本季度|最高|最低|排名|前\d+|多少|几|统计|查询|核验|对比|超限",
     re.IGNORECASE,
 )
-
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:,\d{3})*(?:\.\d+)?%?")
-_EMBEDDED_NUMBER_RE = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
-_CITATION_MARKER_RE = re.compile(r"\[(\d{1,3})\]")
-
-#: Anchor phrases recognized by ``datamind.clarification.RULE_ANSWER_SLOT_PATTERNS`` so that
-#: natural clarification copy still lights up structured one-click slot chips in the UI.
-_SLOT_ANCHOR_PHRASES = {
-    "time_range": "销售额的统计时间范围",
-    "metric": "退款金额，还是退款笔数",
-    "grain": "按客户还是按订单",
-    "object_alias": "哪一款产品",
-    "document_version": "当前生效版本还是历史版本",
-}
 
 INTENT_SYSTEM_PROMPT = """你是 DataMind Agent 的意图分析与工具决策模块。
 你的任务是先理解用户这句话的真实意图，再认真判断是否需要调用工具，以及该调用哪一个工具。只返回 JSON，不要输出其他任何文字。
@@ -265,23 +261,18 @@ def format_clarification_answer(question: str, raw_clarification: str, *, natura
     return text
 
 
-def _ensure_clarification_slot_anchor(text: str, missing_slots: list[str]) -> str:
-    """Ensure natural LLM clarification text still exposes anchor phrasing for UI slot chips."""
+def _normalize_clarification_text(text: str, missing_slots: list[str]) -> str:
+    """Return natural clarification wording without injecting regex anchor hacks.
+
+    Structured ``missing_slots`` are passed directly alongside the wording to
+    ``DataMindAgent._finish`` and ``datamind.clarification.clarification_contract_for_slots``.
+    """
     cleaned = (text or "").strip()
-    if not missing_slots:
-        return cleaned or "能再补充一点具体条件吗？这样我可以更准确地帮你查询。"
-    slot = missing_slots[0]
-    anchor = _SLOT_ANCHOR_PHRASES.get(slot)
-    if not cleaned:
-        return SLOT_QUESTIONS.get(slot, "请补充具体查询条件。")
-    if anchor and anchor not in cleaned:
-        if slot == "time_range" and not re.search(r"销售额的统计时间范围|时间范围", cleaned):
-            return f"{cleaned}（请确认一下{anchor}）"
-        if slot == "metric" and not re.search(r"退款金额，还是退款笔数|销售额还是订单数", cleaned):
-            return f"{cleaned}（例如：{anchor}）"
-        if slot in {"grain", "object_alias", "document_version"} and anchor not in cleaned:
-            return f"{cleaned}（请确认{anchor}）"
-    return cleaned
+    if cleaned:
+        return cleaned
+    if missing_slots:
+        return SLOT_QUESTIONS.get(missing_slots[0], "请补充具体查询条件。")
+    return "能再补充一点具体条件吗？这样我可以更准确地帮你查询。"
 
 
 def _rule_analyze_intent(
@@ -376,7 +367,7 @@ def _normalize_intent_decision(
     clarification = None
     if route == "clarify":
         clarification_text = str(raw.get("clarification") or "").strip()
-        clarification = _ensure_clarification_slot_anchor(clarification_text, missing_slots)
+        clarification = _normalize_clarification_text(clarification_text, missing_slots)
 
     # Guard: if the caller explicitly passed an empty database or collection allow-list
     # that matches the deterministic route, never let a "direct" classification mask a scope denial.
@@ -659,152 +650,137 @@ def direct_reply(
 
 
 # ---------------------------------------------------------------------------
-# Numeric & citation grounding verification helpers
+# Natural answer synthesizers (grounding verifiers live in conversation_verify.py)
 # ---------------------------------------------------------------------------
 
-def _to_decimal(token: str) -> Decimal | None:
-    cleaned = unicodedata.normalize("NFKC", token or "").replace(",", "").rstrip("%").strip()
-    if not cleaned:
-        return None
-    try:
-        return Decimal(cleaned).normalize()
-    except (InvalidOperation, ValueError):
-        return None
+def _synthesis_result(
+    answer: str,
+    *,
+    synthesized: bool,
+    grounded: bool,
+    fallback_reason: str | None,
+    model: str | None,
+    started: float,
+) -> dict:
+    return {
+        "answer": answer,
+        "synthesized": synthesized,
+        "grounded": grounded,
+        "fallback_reason": fallback_reason,
+        "model": model,
+        "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
+    }
 
 
-def _decimals_in_text(text: str, *, include_embedded: bool = False) -> set[Decimal]:
-    normalized = unicodedata.normalize("NFKC", text or "")
-    pattern = _EMBEDDED_NUMBER_RE if include_embedded else _NUMBER_RE
-    found: set[Decimal] = set()
-    for match in pattern.findall(normalized):
-        dec = _to_decimal(match)
-        if dec is not None:
-            found.add(dec)
-    return found
+def _run_synthesis(
+    kind: str,
+    *,
+    system_prompt: str,
+    context: dict,
+    fallback_answer: str,
+    verify: Callable[[str], tuple[bool, str | None]],
+    postprocess: Callable[[str], str] | None = None,
+    history: list[dict] | None = None,
+    use_llm: bool = True,
+    synthesizer: Callable | None = None,
+    on_delta: Callable[[str], None] | None = None,
+    started: float | None = None,
+    fallthrough_on_empty_injected: bool = True,
+    grounded_on_verify_failure: bool = False,
+    injected_fallback_reason: str | None = None,
+    llm_error_fallback_reason: str = "SYNTHESIS_MODEL_ERROR",
+) -> dict:
+    """Shared synthesis runner for SQL, RAG, and abstention responses.
 
+    Keeps injected-stub handling, live profile lookup, streaming LLM invocation,
+    grounding verification, and deterministic fallback in one place while
+    leaving ``live_profile`` / ``provider_chat_stream`` resolvable on this module.
+    """
+    t0 = started if started is not None else time.monotonic()
 
-def _strip_markdown_list_ordinals(text: str, max_ordinal: int) -> str:
-    """Remove leading markdown ordered-list prefixes like ``1. `` / ``2) `` within ``1..max_ordinal``."""
-    if max_ordinal <= 0:
-        return text
-    lines = []
-    for line in (text or "").splitlines():
-        match = re.match(r"^(\s*)(\d{1,3})([.)、])\s+(.*)$", line)
-        if match and 1 <= int(match.group(2)) <= max_ordinal:
-            lines.append(match.group(1) + match.group(4))
-        else:
-            lines.append(line)
-    return "\n".join(lines)
+    def _finalize(candidate: str, model_name: str | None) -> dict:
+        text = candidate.strip()
+        if postprocess is not None:
+            text = postprocess(text)
+        ok, reason = verify(text)
+        if not ok:
+            logging.warning(
+                "%s synthesis failed grounding check (%s); falling back to deterministic answer",
+                kind.upper(), reason,
+            )
+            return _synthesis_result(
+                fallback_answer,
+                synthesized=False,
+                grounded=grounded_on_verify_failure,
+                fallback_reason=reason,
+                model=model_name,
+                started=t0,
+            )
+        return _synthesis_result(
+            text,
+            synthesized=True,
+            grounded=True,
+            fallback_reason=None,
+            model=model_name,
+            started=t0,
+        )
 
+    if synthesizer is not None:
+        try:
+            text = synthesizer(kind, context, history_prompt_block(history) if history else None)
+            if isinstance(text, str) and (text.strip() or not fallthrough_on_empty_injected):
+                return _finalize(text, "injected")
+            if not fallthrough_on_empty_injected:
+                return _synthesis_result(
+                    fallback_answer,
+                    synthesized=False,
+                    grounded=True,
+                    fallback_reason=injected_fallback_reason,
+                    model=None,
+                    started=t0,
+                )
+        except Exception as exc:
+            logging.warning("Injected %s synthesizer failed: %s", kind, exc)
+            return _synthesis_result(
+                fallback_answer,
+                synthesized=False,
+                grounded=True,
+                fallback_reason=injected_fallback_reason or str(exc) or type(exc).__name__,
+                model=None,
+                started=t0,
+            )
 
-_CHINESE_SMALL_NUMS = {
-    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
-    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
-}
+    profile = live_profile() if use_llm else None
+    if profile is None:
+        return _synthesis_result(
+            fallback_answer,
+            synthesized=False,
+            grounded=True,
+            fallback_reason=None,
+            model=None,
+            started=t0,
+        )
 
-
-def _chinese_question_decimals(question: str) -> set[Decimal]:
-    return {Decimal(val).normalize() for ch, val in _CHINESE_SMALL_NUMS.items() if ch in (question or "")}
-
-
-def verify_sql_synthesis(text: str, question: str, result: dict) -> tuple[bool, str | None]:
-    """Verify every numeric value in a synthesized SQL answer is grounded in executed data."""
-    body = (text or "").strip()
-    if not body:
-        return False, "EMPTY_SYNTHESIS"
-    rows = result.get("rows") or []
-    columns = result.get("columns") or []
-    row_count = int(result.get("row_count") or len(rows))
-    findings = set(result.get("validator_findings") or [])
-
-    allowed: set[Decimal] = set()
-    allowed |= _decimals_in_text(question, include_embedded=True)
-    allowed |= _chinese_question_decimals(question)
-    allowed.add(Decimal(row_count).normalize())
-    if row_count > 1:
-        for i in range(1, min(row_count, 25) + 1):
-            allowed.add(Decimal(i).normalize())
-    if "ROW_LIMIT_REACHED" in findings:
-        allowed.add(Decimal(100).normalize())
-    if row_count > 25:
-        allowed.add(Decimal(25).normalize())
-    for col in columns:
-        allowed |= _decimals_in_text(str(col), include_embedded=True)
-    for param in result.get("bound_params") or []:
-        allowed |= _decimals_in_text(str(param), include_embedded=True)
-    if result.get("semantic_contract"):
-        allowed |= _decimals_in_text(str(result["semantic_contract"]), include_embedded=True)
-    for row in rows[:50]:
-        for cell in row:
-            if cell is None:
-                continue
-            allowed |= _decimals_in_text(str(cell), include_embedded=True)
-            # Also add exact Decimal of numeric cells (handles "-12.50" vs "12.5").
-            dec = _to_decimal(str(cell))
-            if dec is not None:
-                allowed.add(dec)
-                allowed.add(abs(dec))
-    if "EMPTY_RESULT" in findings:
-        allowed.add(Decimal(0).normalize())
-
-    cleaned = _strip_markdown_list_ordinals(body, max(row_count, 10))
-    answer_nums = _decimals_in_text(cleaned, include_embedded=False)
-    ungrounded = [n for n in answer_nums if n not in allowed]
-    if ungrounded:
-        return False, f"UNGROUNDED_SQL_NUMBER:{ungrounded[0]}"
-    return True, None
-
-
-def verify_rag_synthesis(text: str, question: str, result: dict) -> tuple[bool, str | None]:
-    """Verify synthesized RAG answer keeps valid `[n]` markers, grounded numbers & OCR warnings."""
-    body = (text or "").strip()
-    if not body:
-        return False, "EMPTY_SYNTHESIS"
-    citations = result.get("citations") or []
-    claims = result.get("claims") or []
-    expected_numbers = {int(c["number"]) for c in citations if c.get("number") is not None}
-    used_numbers = {int(m) for m in _CITATION_MARKER_RE.findall(body)}
-    if not used_numbers:
-        return False, "MISSING_CITATION_MARKERS"
-    if not used_numbers <= expected_numbers:
-        return False, "INVENTED_CITATION_MARKER"
-    if not expected_numbers <= used_numbers:
-        return False, "DROPPED_CITATION_MARKER"
-
-    has_ocr_warning = any(
-        (claim.get("verification") or {}).get("ocr_visually_verified") is False
-        for claim in claims
+    payload = json.dumps(context, ensure_ascii=False, default=str)
+    if history:
+        payload = history_prompt_block(history) + "\n" + payload
+    reply = provider_chat_stream(
+        profile, system_prompt, payload,
+        on_delta=on_delta, temperature=0.3,
     )
-    if has_ocr_warning and not any(k in body for k in ("原图", "图片文字识别", "OCR")):
-        return False, "DROPPED_OCR_WARNING"
+    if not reply.get("ok"):
+        code = str(reply.get("error_code") or llm_error_fallback_reason)
+        logging.warning("%s synthesis LLM call failed (%s); falling back", kind.upper(), code)
+        return _synthesis_result(
+            fallback_answer,
+            synthesized=False,
+            grounded=True,
+            fallback_reason=code,
+            model=reply.get("model"),
+            started=t0,
+        )
+    return _finalize(reply.get("text") or "", reply.get("model"))
 
-    # Remove valid `[n]` markers before checking numeric grounding.
-    without_markers = _CITATION_MARKER_RE.sub("", body)
-    cleaned = _strip_markdown_list_ordinals(without_markers, max(len(claims), 6))
-    allowed: set[Decimal] = set()
-    allowed |= _decimals_in_text(question, include_embedded=True)
-    allowed |= _chinese_question_decimals(question)
-    for claim in claims:
-        allowed |= _decimals_in_text(str(claim.get("text") or ""), include_embedded=True)
-    for citation in citations:
-        allowed |= _decimals_in_text(str(citation.get("quote") or ""), include_embedded=True)
-        allowed |= _decimals_in_text(str(citation.get("title") or ""), include_embedded=True)
-        if citation.get("document_version") is not None:
-            allowed.add(Decimal(int(citation["document_version"])).normalize())
-        if citation.get("page_start") is not None:
-            allowed.add(Decimal(int(citation["page_start"])).normalize())
-        if citation.get("page_end") is not None:
-            allowed.add(Decimal(int(citation["page_end"])).normalize())
-    answer_nums = _decimals_in_text(cleaned, include_embedded=False)
-    ungrounded = [n for n in answer_nums if n not in allowed]
-    if ungrounded:
-        return False, f"UNGROUNDED_RAG_NUMBER:{ungrounded[0]}"
-    return True, None
-
-
-# ---------------------------------------------------------------------------
-# Natural answer synthesizers
-# ---------------------------------------------------------------------------
 
 def synthesize_sql_answer(
     question: str,
@@ -818,7 +794,6 @@ def synthesize_sql_answer(
     on_delta: Callable[[str], None] | None = None,
 ) -> dict:
     """Turn executed SQL rows into a natural, accurate, grounded Chinese response."""
-    started = time.monotonic()
     rows = result.get("rows") or []
     row_count = int(result.get("row_count") or len(rows))
     context = {
@@ -836,79 +811,25 @@ def synthesize_sql_answer(
         "semantic_contract": result.get("semantic_contract"),
     }
 
-    def _finalize(candidate: str, model_name: str | None) -> dict:
-        text = candidate.strip()
+    def _append_industrial_contract(text: str) -> str:
         if result.get("source_id") == "demo_industrial" and result.get("semantic_contract"):
             contract = str(result["semantic_contract"]).strip()
             if contract and contract not in text:
-                text = f"{text}\n\n{contract}"
-        ok, reason = verify_sql_synthesis(text, question, result)
-        elapsed = round((time.monotonic() - started) * 1000, 1)
-        if not ok:
-            logging.warning("SQL synthesis failed grounding check (%s); falling back to deterministic answer", reason)
-            return {
-                "answer": fallback_answer,
-                "synthesized": False,
-                "grounded": False,
-                "fallback_reason": reason,
-                "model": model_name,
-                "elapsed_ms": elapsed,
-            }
-        return {
-            "answer": text,
-            "synthesized": True,
-            "grounded": True,
-            "fallback_reason": None,
-            "model": model_name,
-            "elapsed_ms": elapsed,
-        }
+                return f"{text}\n\n{contract}"
+        return text
 
-    if synthesizer is not None:
-        try:
-            text = synthesizer("sql", context, history_prompt_block(history) if history else None)
-            if isinstance(text, str) and text.strip():
-                return _finalize(text, "injected")
-        except Exception as exc:
-            logging.warning("Injected SQL synthesizer failed: %s", exc)
-            return {
-                "answer": fallback_answer,
-                "synthesized": False,
-                "grounded": True,
-                "fallback_reason": str(exc) or type(exc).__name__,
-                "model": None,
-                "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-            }
-
-    profile = live_profile() if use_llm else None
-    if profile is None:
-        return {
-            "answer": fallback_answer,
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": None,
-            "model": None,
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-        }
-
-    payload = json.dumps(context, ensure_ascii=False, default=str)
-    if history:
-        payload = history_prompt_block(history) + "\n" + payload
-    reply = provider_chat_stream(
-        profile, SQL_ANSWER_SYSTEM_PROMPT, payload,
-        on_delta=on_delta, temperature=0.3,
+    return _run_synthesis(
+        "sql",
+        system_prompt=SQL_ANSWER_SYSTEM_PROMPT,
+        context=context,
+        fallback_answer=fallback_answer,
+        verify=lambda text: verify_sql_synthesis(text, question, result),
+        postprocess=_append_industrial_contract,
+        history=history,
+        use_llm=use_llm,
+        synthesizer=synthesizer,
+        on_delta=on_delta,
     )
-    if not reply.get("ok"):
-        code = str(reply.get("error_code") or "SYNTHESIS_MODEL_ERROR")
-        logging.warning("SQL synthesis LLM call failed (%s); falling back", code)
-        return {
-            "answer": fallback_answer,
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": code,
-            "model": reply.get("model"),
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-        }
-    return _finalize(reply["text"], reply.get("model"))
 
 
 _OCR_NUMERIC_PREFIX = "以下证据包含未经核验的图片文字识别结果，数值和公式请对照原图核实："
@@ -965,14 +886,14 @@ def synthesize_rag_answer(
     # repeating the same boilerplate sentence on every line.
     if any((claim.get("verification") or {}).get("numeric_support_scope") == "evidence_transcription_only"
            for claim in claims):
-        return {
-            "answer": _format_ocr_protected_answer(claims, citations, fallback_answer),
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": "OCR_VERBATIM_PROTECTED",
-            "model": None,
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-        }
+        return _synthesis_result(
+            _format_ocr_protected_answer(claims, citations, fallback_answer),
+            synthesized=False,
+            grounded=True,
+            fallback_reason="OCR_VERBATIM_PROTECTED",
+            model=None,
+            started=started,
+        )
 
     chunk_to_num = {c["chunk_id"]: int(c["number"]) for c in citations if c.get("chunk_id") and c.get("number")}
     verified_claims = []
@@ -1002,75 +923,18 @@ def synthesize_rag_answer(
         ],
     }
 
-    def _finalize(candidate: str, model_name: str | None) -> dict:
-        text = candidate.strip()
-        ok, reason = verify_rag_synthesis(text, question, result)
-        elapsed = round((time.monotonic() - started) * 1000, 1)
-        if not ok:
-            logging.warning("RAG synthesis failed verification (%s); keeping verified claims text", reason)
-            return {
-                "answer": fallback_answer,
-                "synthesized": False,
-                "grounded": False,
-                "fallback_reason": reason,
-                "model": model_name,
-                "elapsed_ms": elapsed,
-            }
-        return {
-            "answer": text,
-            "synthesized": True,
-            "grounded": True,
-            "fallback_reason": None,
-            "model": model_name,
-            "elapsed_ms": elapsed,
-        }
-
-    if synthesizer is not None:
-        try:
-            text = synthesizer("rag", context, history_prompt_block(history) if history else None)
-            if isinstance(text, str) and text.strip():
-                return _finalize(text, "injected")
-        except Exception as exc:
-            logging.warning("Injected RAG synthesizer failed: %s", exc)
-            return {
-                "answer": fallback_answer,
-                "synthesized": False,
-                "grounded": True,
-                "fallback_reason": str(exc) or type(exc).__name__,
-                "model": None,
-                "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-            }
-
-    profile = live_profile() if use_llm else None
-    if profile is None:
-        return {
-            "answer": fallback_answer,
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": None,
-            "model": None,
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-        }
-
-    payload = json.dumps(context, ensure_ascii=False)
-    if history:
-        payload = history_prompt_block(history) + "\n" + payload
-    reply = provider_chat_stream(
-        profile, RAG_ANSWER_SYSTEM_PROMPT, payload,
-        on_delta=on_delta, temperature=0.3,
+    return _run_synthesis(
+        "rag",
+        system_prompt=RAG_ANSWER_SYSTEM_PROMPT,
+        context=context,
+        fallback_answer=fallback_answer,
+        verify=lambda text: verify_rag_synthesis(text, question, result),
+        history=history,
+        use_llm=use_llm,
+        synthesizer=synthesizer,
+        on_delta=on_delta,
+        started=started,
     )
-    if not reply.get("ok"):
-        code = str(reply.get("error_code") or "SYNTHESIS_MODEL_ERROR")
-        logging.warning("RAG synthesis LLM call failed (%s); falling back", code)
-        return {
-            "answer": fallback_answer,
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": code,
-            "model": reply.get("model"),
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-        }
-    return _finalize(reply["text"], reply.get("model"))
 
 
 def synthesize_abstain_answer(
@@ -1084,7 +948,6 @@ def synthesize_abstain_answer(
     on_delta: Callable[[str], None] | None = None,
 ) -> dict:
     """Turn cold abstention copy into a warm, honest, helpful explanation without guessing."""
-    started = time.monotonic()
     fallback_answer = str(result.get("answer") or "")
     retrieval = result.get("retrieval") or {}
     context = {
@@ -1095,77 +958,18 @@ def synthesize_abstain_answer(
         "coverage": retrieval.get("coverage"),
         "default_message": fallback_answer,
     }
-
-    def _check_abstain(candidate: str) -> bool:
-        text = (candidate or "").strip()
-        if not text:
-            return False
-        # Must clearly communicate inability/lack of evidence and must not invent data numbers.
-        if not any(word in text for word in ("没有找到", "未找到", "缺少", "不足", "暂无法", "无法直接", "未包含", "未覆盖", "暂无")):
-            return False
-        allowed = _decimals_in_text(question, include_embedded=True) | {Decimal(0).normalize(), Decimal(1).normalize(), Decimal(2).normalize()}
-        for item in (retrieval.get("selected_documents") or []):
-            if isinstance(item, dict):
-                allowed |= _decimals_in_text(str(item.get("title") or ""), include_embedded=True)
-        nums = _decimals_in_text(_strip_markdown_list_ordinals(text, 5), include_embedded=False)
-        return all(n in allowed for n in nums)
-
-    if synthesizer is not None:
-        try:
-            text = synthesizer("abstain", context, history_prompt_block(history) if history else None)
-            if isinstance(text, str) and _check_abstain(text):
-                return {
-                    "answer": text.strip(),
-                    "synthesized": True,
-                    "grounded": True,
-                    "fallback_reason": None,
-                    "model": "injected",
-                    "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-                }
-        except Exception as exc:
-            logging.warning("Injected abstain synthesizer failed: %s", exc)
-        return {
-            "answer": fallback_answer,
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": "ABSTAIN_CHECK_FALLBACK",
-            "model": None,
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-        }
-
-    profile = live_profile() if use_llm else None
-    if profile is None:
-        return {
-            "answer": fallback_answer,
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": None,
-            "model": None,
-            "elapsed_ms": round((time.monotonic() - started) * 1000, 1),
-        }
-
-    payload = json.dumps(context, ensure_ascii=False, default=str)
-    if history:
-        payload = history_prompt_block(history) + "\n" + payload
-    reply = provider_chat_stream(
-        profile, ABSTAIN_SYSTEM_PROMPT, payload,
-        on_delta=on_delta, temperature=0.3,
+    return _run_synthesis(
+        "abstain",
+        system_prompt=ABSTAIN_SYSTEM_PROMPT,
+        context=context,
+        fallback_answer=fallback_answer,
+        verify=lambda text: verify_abstain_synthesis(text, question, retrieval),
+        history=history,
+        use_llm=use_llm,
+        synthesizer=synthesizer,
+        on_delta=on_delta,
+        fallthrough_on_empty_injected=False,
+        grounded_on_verify_failure=True,
+        injected_fallback_reason="ABSTAIN_CHECK_FALLBACK",
+        llm_error_fallback_reason="ABSTAIN_CHECK_FALLBACK",
     )
-    elapsed = round((time.monotonic() - started) * 1000, 1)
-    if not reply.get("ok") or not _check_abstain(reply.get("text") or ""):
-        return {
-            "answer": fallback_answer,
-            "synthesized": False,
-            "grounded": True,
-            "fallback_reason": str(reply.get("error_code") or "ABSTAIN_CHECK_FALLBACK"),
-            "model": reply.get("model"),
-            "elapsed_ms": elapsed,
-        }
-    return {
-        "answer": reply["text"].strip(),
-        "synthesized": True,
-        "grounded": True,
-        "fallback_reason": None,
-        "model": reply.get("model"),
-        "elapsed_ms": elapsed,
-    }

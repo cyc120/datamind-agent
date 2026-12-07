@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import Annotated,Literal
 import uuid
 
-import psycopg2
-from psycopg2.extras import Json,RealDictCursor
+from psycopg2.extras import Json
 from pydantic import Field,ValidationError
 from .auth import lock_identity
 from .cad_store import ROOT,checked,fail
+from .common.db import db_cursor
 from . import cad_reviews
 from ingestion.cad_contract import ContractModel,Identifier,Sha256,Text
 from ingestion.cad_dimension_contract import (CONTRACT_VERSION,DimensionMeasurement,AssociationReview,
@@ -269,7 +269,7 @@ def save(cur,table,columns,values,r):
 
 
 def register_measurement(p,dsn,identity):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'admin')
         locks(cur,'dimension-measurement:'+p['measurement_id'],'dimension-request:'+p['request_id'])
         old=prior(cur,'dimension_measurement_versions',p,actor)
@@ -292,7 +292,7 @@ def register_measurement(p,dsn,identity):
 
 def register_binding(p,dsn,identity):
     p=clean(p,'rationale')
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'admin')
         locks(cur,'cad-document:'+p['document_id'],'dimension-measurement:'+p['measurement_id'],
               'dimension-binding:'+p['binding_id'],'dimension-request:'+p['request_id'])
@@ -335,7 +335,7 @@ def register_binding(p,dsn,identity):
 
 def record_approval(bid,p,dsn,identity):
     p=clean(p,'reason');request={**p,'binding_id':bid}
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'approver')
         # Discover immutable scope before locks, then re-read under all shared mutation locks.
         r,drawing,m,review=get_binding(cur,bid,p['binding_version']);b=r['payload']
@@ -366,31 +366,28 @@ def record_approval(bid,p,dsn,identity):
 
 
 def read_measurement(mid,dsn,version=None):
-    with psycopg2.connect(dsn) as conn:
-        conn.set_session(isolation_level='REPEATABLE READ',readonly=True)
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:return public(get_measurement(cur,mid,version))
+    with db_cursor(dsn, isolation_level='REPEATABLE READ', readonly=True) as cur:
+        return public(get_measurement(cur,mid,version))
 
 
 def read_binding(bid,dsn,version=None):
-    with psycopg2.connect(dsn) as conn:
-        conn.set_session(isolation_level='REPEATABLE READ',readonly=True)
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            r,drawing,m,review=get_binding(cur,bid,version);events=get_events(cur,r['payload'],review)
-            return {'binding':public(r),'approvals':events,'current_result':evaluate(drawing['bundle'],inputs(cur,r,drawing,m,review,events)),
-                    'authentication':{'verified':True,'scope':'Local session and stored actor/role snapshots'}}
+    with db_cursor(dsn, isolation_level='REPEATABLE READ', readonly=True) as cur:
+        r,drawing,m,review=get_binding(cur,bid,version);events=get_events(cur,r['payload'],review)
+        return {'binding':public(r),'approvals':events,'current_result':evaluate(drawing['bundle'],inputs(cur,r,drawing,m,review,events)),
+                'authentication':{'verified':True,'scope':'Local session and stored actor/role snapshots'}}
 
 
 def listing(kind,dsn):
     table='dimension_measurements' if kind=='measurements' else 'dimension_bindings'
     key='measurement_id' if kind=='measurements' else 'binding_id'
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SELECT '+key+',current_version FROM '+table+' ORDER BY '+key+' LIMIT 201');rows=cur.fetchall()
         return {kind:rows[:200],'truncated':len(rows)>200}
 
 
 def comparison(bid,p,dsn,identity):
     request={**p,'binding_id':bid}
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         actor=lock_identity(cur,identity,'admin')
         r,drawing,m,review=get_binding(cur,bid,p['binding_version']);b=r['payload']
         locks(cur,'cad-document:'+b['document_id'],'dimension-measurement:'+b['measurement_id'],
@@ -420,12 +417,12 @@ def replay_record(row):
 
 
 def replay(cid,dsn):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SELECT * FROM dimension_comparisons WHERE comparison_id=%s',(cid,));return replay_record(cur.fetchone())
 
 
 def comparison_history(bid,dsn,offset=0,limit=20):
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         cur.execute('SELECT binding_id FROM dimension_bindings WHERE binding_id=%s',(bid,))
         if not cur.fetchone():fail('DIMENSION_RECORD_NOT_FOUND',404)
         cur.execute('''SELECT * FROM dimension_comparisons WHERE binding_id=%s

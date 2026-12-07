@@ -3,7 +3,7 @@
 做法（不是"只算分"）：
 
 1. 对 ``data/evaluation/complexity_v1.json`` 的每份材料先算 **解析前** 复杂度分与策略
-   （``datamind/complexity.py``，只读观测，不跑 OCR）。
+   （``evals/complexity.py``，只读观测，不跑 OCR）。
 2. 然后**真的用这条策略去解析**：
    - ``policy`` 臂：按 ``policy.ocr_enabled`` 决定是否允许像素 OCR；块数按 ``max_blocks`` 截断；
    - ``no_policy_ocr_off`` 臂（对照）：一律不跑 OCR、不设块预算——用来回答"没有策略会怎样"。
@@ -168,7 +168,7 @@ def main() -> int:
                         help="跳过 no_policy_ocr_off 对照臂（只跑策略臂）")
     args = parser.parse_args()
 
-    from datamind import complexity
+    from evals import complexity
 
     suite = json.loads(args.suite.read_text(encoding="utf-8"))
     documents, failures, mismatches = [], [], []

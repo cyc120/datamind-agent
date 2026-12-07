@@ -1,14 +1,17 @@
 """Apply checked-in idempotent metadata migrations to existing and fresh databases."""
 from pathlib import Path
-import os
+import sys
 import psycopg2
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from datamind.common.db import meta_write_dsn
 
 
 def migrate():
-    dsn = (os.environ.get("DATAMIND_META_WRITE_DSN") or os.environ.get("DATAMIND_WRITE_DSN")
-           or "host=127.0.0.1 port=5432 dbname=datamind_meta user=datamind_app password=datamind_app_dev")
+    dsn = meta_write_dsn(env_keys=("DATAMIND_META_WRITE_DSN", "DATAMIND_WRITE_DSN"))
     with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(714202610)")
         for path in sorted((ROOT / "db/migrations").glob("*.sql")):

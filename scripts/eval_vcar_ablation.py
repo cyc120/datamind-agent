@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from datamind import ablation
+from evals import ablation
 
 DATASET_SHA256 = '74cbbc1ef760f53026152f441c484f18125bd11a4d473a92195aee22d1fc4b31'
 

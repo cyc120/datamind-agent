@@ -100,6 +100,7 @@ from psycopg2.extras import Json, RealDictCursor
 from datamind import parse_contract
 from datamind import task_budget
 from datamind.auth import lock_identity
+from datamind.common.errors import raise_api_error
 from datamind.knowledge import ROOT
 from datamind.plugin.invocation import invoke_plugin
 from datamind.plugin.manifest import PARSE_ADAPTER_UNSUPPORTED, ManifestError
@@ -182,10 +183,7 @@ _UPLOAD_ID = re.compile(r'^upl-[a-f0-9]{40}$')
 
 
 def fail(code, status=409, **context):
-    detail = {'error_code': code}
-    if context:
-        detail['details'] = context
-    raise HTTPException(status, detail=detail)
+    raise_api_error(code, status, details=context or None)
 
 
 def wave_deadline():

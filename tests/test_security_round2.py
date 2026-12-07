@@ -522,17 +522,24 @@ class L5EventPersistenceParityTest(_RunCleanup):
             self.assertEqual(persisted.get(key), streamed_summary.get(key),
                              f'落库与 SSE 在 {key} 上必须一致（L5）')
 
-    def test_the_pre_fix_order_left_the_clarification_keys_out_of_the_trace(self):
-        """反例（改前顺序的复刻）：SSE 拿得到、回放拿不到 —— L5 的失败样本。"""
-        result, delivered = self._clarification_run(legacy_order=True)
+    def test_a_pure_read_only_sink_still_persists_and_streams_full_clarification_keys(self):
+        """P1 强化不变式：澄清键在 _finish() 中直接装配，纯只读 sink 不做就地篡改也能保证落库与流一致。"""
+        delivered = []
+        agent = DataMindAgent(sink=lambda event: delivered.append(copy.deepcopy(event)))
+        self.run_ids.append(agent.run_id)
+        try:
+            with patch('datamind.agent.ask', side_effect=self._rule_only_ask):
+                result = agent.run(CLARIFY_QUESTION, mode='sql', database_sources=['demo_retail'])
+        finally:
+            agent.close()
         self.assertEqual(result['status'], 'NEEDS_CLARIFICATION')
         streamed = [event for event in delivered
                     if event.get('event_type') == 'answer.clarification'][0]['output_summary']
+        persisted = self._persisted_terminal_event(result['run_id'])
+        self.assertIsNotNone(persisted)
         for key in CLARIFICATION_KEYS:
             self.assertIn(key, streamed)
-        persisted = self._persisted_terminal_event(result['run_id'])
-        self.assertNotIn('clarification_missing_slots', persisted,
-                         '改前顺序下落库事件缺少澄清键（这就是被修掉的行为）')
+            self.assertEqual(persisted.get(key), streamed.get(key), key)
 
 
 # ---------------------------------------------------------------- H2（静态）

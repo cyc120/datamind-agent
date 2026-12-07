@@ -189,8 +189,8 @@ python scripts/status_sync.py --check
 | 记录项 | 值 |
 | --- | --- |
 | 代码 API | **0.39.0** |
-| 最近全量回归 | 执行 3097，失败 0，错误 0，跳过 0；提交 `397caf7`，工作树有改动 |
-| 最近通过的全量基线 | 执行 3097，失败 0，错误 0，跳过 0；提交 `397caf7`，工作树有改动 |
+| 最近全量回归 | 执行 3093，失败 0，错误 0，跳过 0；提交 `658d3bd`，工作树有改动 |
+| 最近通过的全量基线 | 执行 3093，失败 0，错误 0，跳过 0；提交 `658d3bd`，工作树有改动 |
 
 > 上表对应各自运行时的工作树与提交，不跨阶段拼接成绩；各阶段详细评测见 [PROGRESS](PROGRESS.md)。
 
@@ -221,7 +221,7 @@ docs/           产品定义、接口契约、解析/插件/Wiki/部署规范与
 | 主题 | 文档入口 |
 | --- | --- |
 | 产品定位与进度 | [产品定义](docs/PRODUCT.md) · [路线图](docs/ROADMAP.md) · [项目进度](PROGRESS.md) |
-| 架构与技术设计 | [技术设计说明书 V1.3](技术文档/DataMind_Agent_技术设计说明书_V1.3.md) · [系统架构图](docs/assets/system-architecture.svg) |
+| 架构与技术设计 | [架构地图与接手指南](ARCHITECTURE.md) · [技术设计说明书 V1.3](技术文档/DataMind_Agent_技术设计说明书_V1.3.md) · [系统架构图](docs/assets/system-architecture.svg) |
 | 对话、会话与前端 | [多轮上下文](docs/MULTI_TURN.md) · [会话契约](docs/SESSIONS.md) · [前端六视图契约](docs/FRONTEND_VIEWS.md) · [前端演进建议](docs/FRONTEND_NEXT_STEPS_20261010.md) |
 | 文件解析、插件与上传 | [统一解析契约](docs/PARSE_CONTRACT.md) · [解析插件系统](docs/PLUGIN_SYSTEM.md) · [上传管道](docs/UPLOAD_PIPELINE.md) · [多文件并发](docs/MULTIFILE_CONCURRENCY.md) |
 | 私有 PDF 全链路 | [离线准备](docs/PDF_PREPARATION.md) · [快照登记](docs/PDF_SNAPSHOT_REGISTRY.md) · [知识发布](docs/PDF_KNOWLEDGE_PUBLICATION.md) · [私有检索与回答](docs/PDF_PRIVATE_SEARCH.md) |

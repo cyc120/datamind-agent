@@ -381,18 +381,13 @@ def load_aliases(dsn: str | None = None) -> list[dict]:
     Returns the same shape ``Catalog`` reads: ``{alias, canonical_name, entity_type}``. A
     database failure is not hidden: it raises, and the caller decides to fail closed.
     """
-    import psycopg2
-    from psycopg2.extras import RealDictCursor
+    from .common.db import db_cursor, meta_read_dsn
 
     if dsn is None:
-        from .sql_engine import settings
-        dsn = settings().get('DATAMIND_META_DSN') or (
-            'host=127.0.0.1 port=5432 dbname=datamind_meta user=readonly_user password=readonly_dev')
-    with psycopg2.connect(dsn) as conn:
-        conn.set_session(readonly=True)
-        with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("SELECT alias, canonical_name, entity_type FROM entity_aliases WHERE approved=TRUE ORDER BY alias")
-            return [dict(row) for row in cur.fetchall()]
+        dsn = meta_read_dsn()
+    with db_cursor(dsn, readonly=True) as cur:
+        cur.execute("SELECT alias, canonical_name, entity_type FROM entity_aliases WHERE approved=TRUE ORDER BY alias")
+        return [dict(row) for row in cur.fetchall()]
 
 
 def entity_bind(label, aliases=None, *, allow_literal: bool = True) -> dict:

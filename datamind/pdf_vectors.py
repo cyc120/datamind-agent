@@ -29,6 +29,7 @@ from ingestion import pdf_prepare as prepared
 from datamind.cache_paths import model_dir
 
 from . import pdf_publications as snapshots
+from .common.errors import raise_api_error
 
 
 # Windows defines neither flag; the intent here is "do not follow a symlink and do
@@ -62,7 +63,7 @@ _CHUNK_KEYS = {'chunk_id', 'document_id', 'document_version', 'source_sha256',
 
 
 def fail(code, status=409):
-    raise HTTPException(status, detail={'error_code': code})
+    raise_api_error(code, status)
 
 
 def _stable(function):

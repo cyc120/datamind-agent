@@ -20,10 +20,9 @@ import hashlib
 import os
 from pathlib import Path
 import uuid
-import psycopg2
-from psycopg2.extras import RealDictCursor
 from .auth import lock_identity
 from .cad_store import ROOT,fail
+from .common.db import db_cursor
 
 UPLOAD_SLOTS=asyncio.Semaphore(4)
 #: Legacy `/v1/files/uploads` bounds; frozen by tests/test_file_uploads.py.
@@ -81,7 +80,7 @@ def publish(data,filename,provenance,dsn,identity):
     kind='drawing' if suffix=='.dxf' else 'measurement'
     directory=ROOT/'data'/('cad_demo' if kind=='drawing' else 'dimension_demo')/('development' if provenance=='synthetic_demo' else 'authorized')
     sha=hashlib.sha256(data).hexdigest()
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         lock_identity(cur,identity,'admin')
         target=_write(data,directory,sha,suffix)
     return {'type':kind,'name':filename,'source_path':str(target.relative_to(ROOT)),
@@ -102,7 +101,7 @@ def publish_upload(data,filename,provenance,dsn,identity):
     folder,kind=DIRECTORIES[suffix]
     directory=ROOT/'data'/folder/('development' if provenance=='synthetic_demo' else 'authorized')
     sha=hashlib.sha256(data).hexdigest()
-    with psycopg2.connect(dsn) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with db_cursor(dsn) as cur:
         # Same admin recheck the legacy staging path performs before touching the disk.
         lock_identity(cur,identity,'admin')
         target=_write(data,directory,sha,suffix)

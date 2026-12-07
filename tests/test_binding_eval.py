@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from datamind import binding_eval as be
+from evals import binding_eval as be
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))

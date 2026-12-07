@@ -30,6 +30,7 @@ import time
 from fastapi import HTTPException
 
 from . import task_budget
+from .common.errors import raise_api_error
 
 # Bumped when the plan schema changes, so a digest can never be confused across schemas.
 PLAN_SCHEMA = 'vcar-plan-v1'
@@ -50,7 +51,7 @@ TERMINAL = frozenset({'succeeded', 'failed', 'skipped', 'unresolved', 'budget_ex
 
 
 def fail(code, status=422):
-    raise HTTPException(status, detail={'error_code': code})
+    raise_api_error(code, status)
 
 
 class Node:

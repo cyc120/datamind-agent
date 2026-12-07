@@ -77,8 +77,8 @@ def formula_workspace(document, digest):
 @contextmanager
 def job_guard(dsn, owner, cutoff, kind):
     """Hold the upload job row lock across the decision and deletion."""
-    import psycopg2
-    with closing(psycopg2.connect(dsn, connect_timeout=3)) as conn, conn, conn.cursor() as cur:
+    from .common.db import db_cursor
+    with db_cursor(dsn, dict_rows=False, connect_timeout=3) as cur:
         cur.execute("""SELECT j.status, extract(epoch FROM j.finished_at), a.object_uri, a.sha256
                        FROM ingest_jobs j JOIN document_assets a USING(document_id)
                        WHERE j.document_id=%s AND j.job_type='upload_parse' FOR SHARE OF j,a NOWAIT""",

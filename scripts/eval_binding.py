@@ -4,7 +4,7 @@
 Modes
 -----
 ``--freeze``  (re)write ``data/evaluation/binding_traps_v1.json`` from the deterministic generator
-              in :mod:`datamind.binding_eval`.  Refuses to overwrite without ``--force``.
+              in :mod:`evals.binding_eval`.  Refuses to overwrite without ``--force``.
 ``--check``   regenerate the trap set in memory, compare it with the checked-in file *and* re-audit
               every label against the fixtures.  Any loosened label exits 1 with
               ``BINDING_TRAPS_LABELS_LOOSENED``; that is the "先冻结标签后评测" gate.
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from datamind import binding_eval  # noqa: E402
+from evals import binding_eval  # noqa: E402
 
 DEFAULT_OUTPUT = ROOT / 'reports/binding_ablation.json'
 
@@ -190,7 +190,7 @@ def evaluate(dataset_path, output, *, force=False, probe=True):
         'dataset_pinned_sha256': binding_eval.TRAPS_SHA256,
         'dependency_digests': {name: _file_digest(name) for name in (
             'datamind/binding.py', 'datamind/evidence_graph.py', 'datamind/cross_source.py',
-            'datamind/binding_eval.py', 'scripts/eval_binding.py')},
+            'evals/binding_eval.py', 'scripts/eval_binding.py')},
         'label_audit': audit,
         'metric_definitions': {
             'binding_accuracy': '正确绑定的答案声称 / 全部答案声称（每例一条答案声称，分母 = 冻结例数）',

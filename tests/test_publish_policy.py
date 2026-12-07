@@ -344,14 +344,15 @@ class PublishPolicySingleDefinitionTest(unittest.TestCase):
     def test_every_caller_goes_through_the_policy_module(self):
         """The unification is wired, not just available."""
         callers = {
-            "api.py": ("is_published", "published_document_sql", "public_reviewed_sql"),
-            "knowledge.py": ("published_document_sql",),
-            "authority.py": ("is_published",),
+            "api.py": ("from .visibility import", ("public_reviewed_sql",)),
+            "routers/documents_runs.py": ("from ..visibility import", ("is_published", "published_document_sql")),
+            "knowledge.py": ("from .visibility import", ("published_document_sql",)),
+            "authority.py": ("from .visibility import", ("is_published",)),
         }
-        for name, symbols in callers.items():
+        for name, (import_line, symbols) in callers.items():
             with self.subTest(module=name):
                 source = (DATAMIND / name).read_text(encoding="utf-8")
-                self.assertIn("from .visibility import", source)
+                self.assertIn(import_line, source)
                 for symbol in symbols:
                     self.assertIn(symbol, source)
 
