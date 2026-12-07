@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { EvidenceNode } from '../../api/types'
+import { copyPlainText } from '../chat/clipboard'
+import AppIcon from '../ui/AppIcon.vue'
 
 const props = defineProps<{ node: EvidenceNode | null }>()
 
@@ -218,6 +220,32 @@ function resolutionText(v: any): string {
   if (v == null || v === '') return '—'
   return RESOLUTION_STATUS_TEXT[v] ?? String(v)
 }
+
+const sqlCopyStatus = ref<{ ok: boolean; text: string } | null>(null)
+let sqlCopyTimer: number | null = null
+
+function clearSqlCopy(): void {
+  if (sqlCopyTimer !== null) {
+    window.clearTimeout(sqlCopyTimer)
+    sqlCopyTimer = null
+  }
+  sqlCopyStatus.value = null
+}
+
+watch(() => props.node?.evidence_id, clearSqlCopy)
+onBeforeUnmount(clearSqlCopy)
+
+async function copyNodeSql(): Promise<void> {
+  clearSqlCopy()
+  const outcome = await copyPlainText(String(payload.value.sql ?? ''))
+  sqlCopyStatus.value = outcome
+  if (outcome.ok) {
+    sqlCopyTimer = window.setTimeout(() => {
+      sqlCopyTimer = null
+      sqlCopyStatus.value = null
+    }, 2000)
+  }
+}
 </script>
 
 <template>
@@ -234,7 +262,20 @@ function resolutionText(v: any): string {
 
     <!-- SQL -->
     <template v-else-if="node.node_type === 'SQLQuery'">
-      <pre class="code">{{ payload.sql }}</pre>
+      <div class="code-box">
+        <button
+          v-if="payload.sql"
+          type="button"
+          class="code-copy"
+          :class="{ 'is-ok': sqlCopyStatus?.ok, 'is-bad': sqlCopyStatus && !sqlCopyStatus.ok }"
+          :title="sqlCopyStatus?.text || '复制 SQL 语句'"
+          @click="copyNodeSql"
+        >
+          <AppIcon :name="sqlCopyStatus?.ok ? 'check' : 'copy'" :size="14" />
+          <span>{{ sqlCopyStatus?.text || '复制 SQL' }}</span>
+        </button>
+        <pre class="code">{{ payload.sql }}</pre>
+      </div>
       <dl class="kv">
         <template v-if="payload.source_snapshot_id"><dt>快照</dt><dd class="mono">{{ payload.source_snapshot_id }}</dd></template>
         <template v-if="payload.sql_hash"><dt>SQL 哈希</dt><dd class="mono">{{ payload.sql_hash }}</dd></template>
@@ -579,6 +620,41 @@ tr:last-child td {
   flex-shrink: 0;
   color: var(--color-muted);
   font-size: 12.5px;
+}
+.code-box {
+  position: relative;
+}
+.code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--color-line-strong);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--color-body);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.code-copy:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.code-copy.is-ok {
+  border-color: rgba(21, 128, 61, 0.35);
+  color: var(--color-ok);
+  background: var(--color-ok-soft);
+}
+.code-copy.is-bad {
+  border-color: rgba(190, 18, 60, 0.35);
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
 }
 .empty {
   text-align: center;

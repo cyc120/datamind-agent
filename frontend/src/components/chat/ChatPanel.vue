@@ -109,6 +109,7 @@ const input = ref('')
 const mode = ref('auto')
 const textarea = ref<HTMLTextAreaElement | null>(null)
 const scrollBox = ref<HTMLElement | null>(null)
+let unmounted = false
 
 const MODES = MODE_OPTIONS
 
@@ -217,6 +218,8 @@ const documentsLoading = ref(false)
 const documentsError = ref('')
 const documentsLoaded = ref(false)
 const fileMenuOpen = ref(false)
+const docselEl = ref<HTMLElement | null>(null)
+const docFilterEl = ref<HTMLInputElement | null>(null)
 const selectedIds = ref<string[]>([])
 /** 选择时的身份快照：刷新后靠它判断「同一个 id 是不是已经换了版本」。 */
 const selectedSnapshot = reactive<Record<string, SelectionIdentity>>({})
@@ -303,7 +306,17 @@ async function loadDocuments(force = false): Promise<void> {
 
 function toggleFileMenu(): void {
   fileMenuOpen.value = !fileMenuOpen.value
-  if (fileMenuOpen.value) void loadDocuments()
+  if (fileMenuOpen.value) {
+    void loadDocuments()
+    nextTick(() => docFilterEl.value?.focus())
+  }
+}
+
+function onDocumentClick(event: MouseEvent): void {
+  if (!fileMenuOpen.value) return
+  const target = event.target as Node | null
+  if (target && docselEl.value?.contains(target)) return
+  fileMenuOpen.value = false
 }
 
 function submit() {
@@ -515,6 +528,8 @@ watch(
     }
     writeDraft(previous, input.value)
     input.value = readDraft(props.sessionKey)
+    cancelEdit()
+    fileMenuOpen.value = false
     autoGrow()
   },
 )
@@ -523,9 +538,26 @@ watch(
 
 /** 每条消息上一次复制的结果（成功/失败/空），失败必须说出来，不能显示「已复制」。 */
 const copyState = ref<Record<string, { ok: boolean; text: string }>>({})
+const copyResetTimers = new Map<string, number>()
+const codeCopyTimers = new Set<number>()
 
 async function copyAnswer(m: ChatMessage): Promise<void> {
-  copyState.value = { ...copyState.value, [m.id]: await copyPlainText(m.content) }
+  const prevTimer = copyResetTimers.get(m.id)
+  if (prevTimer != null) {
+    window.clearTimeout(prevTimer)
+    copyResetTimers.delete(m.id)
+  }
+  const outcome = await copyPlainText(m.content)
+  copyState.value = { ...copyState.value, [m.id]: outcome }
+  if (outcome.ok) {
+    const timer = window.setTimeout(() => {
+      copyResetTimers.delete(m.id)
+      const next = { ...copyState.value }
+      delete next[m.id]
+      copyState.value = next
+    }, 2000)
+    copyResetTimers.set(m.id, timer)
+  }
 }
 
 /* ── 代码块复制：委派在答案容器上 ─────────────────────────────────────
@@ -549,6 +581,13 @@ function jumpToCitation(marker: HTMLElement): void {
   marker.title = markerFoundHint(number as number)
   cite.classList.add('is-flash')
   cite.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const answerEl = marker.closest('.answer') as HTMLElement | null
+  const messageId = answerEl?.dataset.messageId
+  if (props.splitActive && messageId && number) {
+    const message = props.messages.find((item) => item.id === messageId)
+    const picked = message?.citations?.[number - 1]
+    if (picked) emit('inspectCitation', { citation: picked, runId: message?.runId })
+  }
   window.setTimeout(() => cite.classList.remove('is-flash'), MARKER_FLASH_MS)
 }
 
@@ -568,7 +607,16 @@ async function onAnswerClick(event: MouseEvent): Promise<void> {
   // 直接把结果写在按钮上：它属于 v-html 的内容，Vue 不会在正文没变时覆盖它；
   // 失败也要写出来（与消息级复制同一套口径，见 chat/clipboard.ts）。
   button.textContent = outcome.text
-  if (!outcome.ok) button.classList.add('is-failed')
+  if (!outcome.ok) {
+    button.classList.add('is-failed')
+  } else {
+    button.classList.remove('is-failed')
+    const timer = window.setTimeout(() => {
+      codeCopyTimers.delete(timer)
+      if (button.isConnected) button.textContent = CODE_COPY_LABEL
+    }, 2000)
+    codeCopyTimers.add(timer)
+  }
 }
 
 /* ── 消息级动作：重新生成 ─────────────────────────────────────────────
@@ -652,7 +700,18 @@ function onEditKeydown(event: KeyboardEvent, m: ChatMessage): void {
  *   * 对「选字用的 Enter」调用 preventDefault 会打断输入法自己的候选提交，反而更糟。
  * 所以这里不用 Vue 的 `@keydown.enter.exact.prevent`（`.prevent` 会先于任何判断执行）。
  */
+let suppressNextSlashUntil = 0
+let focusSlashTimer: number | null = null
+
+function onComposerBeforeInput(event: InputEvent): void {
+  if (suppressNextSlashUntil && performance.now() <= suppressNextSlashUntil && event.data === '/') {
+    event.preventDefault()
+    suppressNextSlashUntil = 0
+  }
+}
+
 function onComposerKeydown(event: KeyboardEvent): void {
+  suppressNextSlashUntil = 0
   if (isComposingKey(event)) return
   if (event.key !== 'Enter') return
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
@@ -721,28 +780,34 @@ function citationUrl(c: Citation | any, key: 'page_url' | 'source_url'): string 
   return /^(https?:)?\/\//i.test(v) ? v : v.startsWith('/') ? v : `/${v}`
 }
 
-/** 摘录可能很长，超过 max-height 才给「展开」；键就是卡片序号 */
-const expanded = ref<Set<number>>(new Set())
-const overflowing = ref<Set<number>>(new Set())
-const quoteEls = new Map<number, HTMLElement>()
+/** 摘录可能很长，超过 max-height 才给「展开」；键包含消息 id 与卡片序号，避免多轮对话互相覆盖 */
+const expanded = ref<Set<string>>(new Set())
+const overflowing = ref<Set<string>>(new Set())
+const quoteEls = new Map<string, HTMLElement>()
 
-function setQuoteEl(ci: number, el: any) {
-  if (el) quoteEls.set(ci, el as HTMLElement)
-  else quoteEls.delete(ci)
+function citeKey(messageId: string, ci: number): string {
+  return `${messageId}:${ci}`
 }
 
-function isExpanded(ci: number): boolean {
-  return expanded.value.has(ci)
+function setQuoteEl(messageId: string, ci: number, el: any) {
+  const key = citeKey(messageId, ci)
+  if (el) quoteEls.set(key, el as HTMLElement)
+  else quoteEls.delete(key)
 }
 
-function isOverflowing(ci: number): boolean {
-  return overflowing.value.has(ci)
+function isExpanded(messageId: string, ci: number): boolean {
+  return expanded.value.has(citeKey(messageId, ci))
 }
 
-function toggleCite(ci: number) {
+function isOverflowing(messageId: string, ci: number): boolean {
+  return overflowing.value.has(citeKey(messageId, ci))
+}
+
+function toggleCite(messageId: string, ci: number) {
+  const key = citeKey(messageId, ci)
   const next = new Set(expanded.value)
-  if (next.has(ci)) next.delete(ci)
-  else next.add(ci)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
   expanded.value = next
 }
 
@@ -751,18 +816,22 @@ function toggleCite(ci: number) {
     折叠后的高度，两者可比；若在未折叠状态下量，两者恒相等，永远测不出溢出。
     量完把元素的 class 交回模板（模板按 isOverflowing / isExpanded 决定是否折叠）。 */
 function markOverflow() {
-  const next = new Set<number>()
-  quoteEls.forEach((el, ci) => {
+  const next = new Set<string>()
+  quoteEls.forEach((el, key) => {
     const wasClamped = el.classList.contains('is-clamp')
     el.classList.add('is-clamp')
-    if (el.scrollHeight > el.clientHeight + 1) next.add(ci)
+    if (el.scrollHeight > el.clientHeight + 1) next.add(key)
     if (!wasClamped) el.classList.remove('is-clamp')
   })
   overflowing.value = next
 }
 
+const citationCountKey = computed(() =>
+  props.messages.map((m) => `${m.id}:${m.citations?.length ?? 0}`).join('|'),
+)
+
 watch(
-  () => [props.messages.length, props.messages[props.messages.length - 1]?.citations?.length ?? 0],
+  citationCountKey,
   () => nextTick(markOverflow),
   { flush: 'post' },
 )
@@ -774,7 +843,29 @@ watch(
 function onWindowKeydown(event: KeyboardEvent): void {
   // 正在用输入法选字时按 Esc 是「取消候选」，绝不能顺手把正在生成的回答停掉
   if (isComposingKey(event)) return
-  if (event.key !== 'Escape' || !props.running || editingId.value !== null) return
+  // `/` 快捷聚焦输入框（未在任何输入框/编辑框内且无修饰键时生效）
+  if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const el = event.target as HTMLElement | null
+    const typing = !!(el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable))
+    if (!typing && textarea.value && textarea.value.offsetParent !== null) {
+      event.preventDefault()
+      event.stopPropagation()
+      suppressNextSlashUntil = performance.now() + 150
+      if (focusSlashTimer !== null) window.clearTimeout(focusSlashTimer)
+      focusSlashTimer = window.setTimeout(() => {
+        focusSlashTimer = null
+        if (!unmounted) textarea.value?.focus()
+      }, 0)
+      return
+    }
+  }
+  if (event.key !== 'Escape') return
+  if (fileMenuOpen.value) {
+    event.preventDefault()
+    fileMenuOpen.value = false
+    return
+  }
+  if (!props.running || editingId.value !== null) return
   event.preventDefault()
   emit('stop')
 }
@@ -783,6 +874,7 @@ onMounted(() => {
   nextTick(markOverflow)
   window.addEventListener('resize', markOverflow)
   window.addEventListener('keydown', onWindowKeydown)
+  document.addEventListener('click', onDocumentClick)
   // 回到这个会话：把上次没发出去的草稿放回输入框。
   input.value = readDraft(props.sessionKey)
   autoGrow()
@@ -790,8 +882,16 @@ onMounted(() => {
   nextTick(() => textarea.value?.focus())
 })
 onBeforeUnmount(() => {
+  unmounted = true
   window.removeEventListener('resize', markOverflow)
   window.removeEventListener('keydown', onWindowKeydown)
+  document.removeEventListener('click', onDocumentClick)
+  if (focusSlashTimer !== null) window.clearTimeout(focusSlashTimer)
+  focusSlashTimer = null
+  copyResetTimers.forEach((timer) => window.clearTimeout(timer))
+  copyResetTimers.clear()
+  codeCopyTimers.forEach((timer) => window.clearTimeout(timer))
+  codeCopyTimers.clear()
   // 离开页面前把输入框里的内容存下来（不能只靠防抖计时器）。
   flushDraft()
 })
@@ -1060,8 +1160,10 @@ function applyBuild(messageId: string, build: BuildObject, reused: boolean): voi
  */
 function schedulePoll(m: ChatMessage): void {
   clearTimer(m.id)
+  if (unmounted) return
   const tick = async () => {
     buildTimers.delete(m.id)
+    if (unmounted) return
     let state = stateOf(m.id)
     if (!state.buildId || !busyPhases.includes(state.phase)) return
     const polls = state.polls + 1
@@ -1073,14 +1175,16 @@ function schedulePoll(m: ChatMessage): void {
     setState(m.id, { polls })
     try {
       const body = await wikiGet<{ build?: BuildObject }>(`/v1/wiki/builds/${encodeURIComponent(state.buildId)}`)
+      if (unmounted) return
       applyBuild(m.id, body?.build ?? {}, false)
     } catch (e: any) {
+      if (unmounted) return
       const code = String(e?.errorCode || 'HTTP_ERROR')
       // 读取任务状态失败**不**把任务说成失败：任务本身可能还在跑。
       setState(m.id, { detail: `读取任务状态失败（${code}）：${buildErrorText(code)} 任务本身的状态没有被这次失败改变。` })
     }
     state = stateOf(m.id)
-    if (busyPhases.includes(state.phase)) {
+    if (!unmounted && busyPhases.includes(state.phase)) {
       buildTimers.set(m.id, window.setTimeout(tick, POLL_INTERVAL_MS))
     }
   }
@@ -1347,6 +1451,7 @@ function openDraft(m: ChatMessage): void {
                     v-if="m.content"
                     class="answer md"
                     data-testid="chat-answer"
+                    :data-message-id="m.id"
                     v-html="answerHtml(m.content)"
                     @click="onAnswerClick"
                   ></div>
@@ -1449,16 +1554,16 @@ function openDraft(m: ChatMessage): void {
 
                         <div class="cite-quote-wrap">
                           <div
-                            :ref="(el) => setQuoteEl(ci, el)"
+                            :ref="(el) => setQuoteEl(m.id, ci, el)"
                             class="cite-text"
-                            :class="{ 'is-clamp': isOverflowing(ci) && !isExpanded(ci) }"
+                            :class="{ 'is-clamp': isOverflowing(m.id, ci) && !isExpanded(m.id, ci) }"
                           >{{ citationQuote(c) }}</div>
                           <button
-                            v-if="isOverflowing(ci) || isExpanded(ci)"
+                            v-if="isOverflowing(m.id, ci) || isExpanded(m.id, ci)"
                             class="cite-toggle"
                             type="button"
-                            @click="toggleCite(ci)"
-                          >{{ isExpanded(ci) ? '收起' : '展开原文' }}</button>
+                            @click="toggleCite(m.id, ci)"
+                          >{{ isExpanded(m.id, ci) ? '收起' : '展开原文' }}</button>
                         </div>
 
                         <div class="cite-links">
@@ -1685,14 +1790,14 @@ function openDraft(m: ChatMessage): void {
         </button>
         <div class="composer">
           <div class="composer-row">
-            <a
+            <RouterLink
               class="round plus"
-              href="/#files"
+              to="/files"
               title="上传并入库：在「我的文件」里上传 DXF / PDF / Office 文件"
               aria-label="上传并入库"
             >
               <AppIcon name="plus" :size="16" />
-            </a>
+            </RouterLink>
 
             <textarea
               ref="textarea"
@@ -1700,6 +1805,7 @@ function openDraft(m: ChatMessage): void {
               rows="1"
               placeholder="输入问题，例如：2025 年销售额前三的产品？"
               @input="autoGrow(); scheduleDraftSave()"
+              @beforeinput="onComposerBeforeInput"
               @keydown="onComposerKeydown"
             ></textarea>
 
@@ -1734,7 +1840,7 @@ function openDraft(m: ChatMessage): void {
           </div>
 
           <!-- 限定文件：只列检索器读得到的文件；不可选的行也照常列出并说明原因 -->
-          <div class="docsel">
+          <div ref="docselEl" class="docsel">
             <div class="docsel-bar">
               <button
                 class="docsel-toggle"
@@ -1757,6 +1863,7 @@ function openDraft(m: ChatMessage): void {
               <div class="docsel-menu-head">
                 <span class="docsel-menu-title">可检索文件</span>
                 <input
+                  ref="docFilterEl"
                   class="docsel-filter"
                   type="search"
                   data-testid="chat-doc-filter"
@@ -1831,6 +1938,7 @@ function openDraft(m: ChatMessage): void {
             class="chip"
             type="button"
             :disabled="running"
+            :title="`${c.category}：${c.question}`"
             @click="askChip(c)"
           >
             <span class="chip-ico" aria-hidden="true"><AppIcon :name="c.icon" :size="14" /></span>

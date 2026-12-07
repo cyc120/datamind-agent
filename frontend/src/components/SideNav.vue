@@ -25,6 +25,7 @@ const route = useRoute()
 const identity = ref<AuthUser | null>(null)
 const identityState = ref<'loading' | 'ok' | 'error'>('loading')
 const identityError = ref('')
+const identityErrorRaw = ref('')
 
 const ROLE_LABELS: Record<string, string> = {
   viewer: '浏览',
@@ -47,7 +48,10 @@ const identityDetail = computed(() => {
   return roles.length ? roles.join(' · ') : '未声明角色'
 })
 
-const identityTitle = computed(() => `${identityText.value}（${identityDetail.value}）`)
+const identityTitle = computed(() => {
+  const detail = identityState.value === 'error' ? (identityErrorRaw.value || identityDetail.value) : identityDetail.value
+  return `${identityText.value}（${detail}）`
+})
 
 async function loadIdentity(): Promise<void> {
   try {
@@ -55,10 +59,15 @@ async function loadIdentity(): Promise<void> {
     identity.value = result?.user ?? null
     identityState.value = 'ok'
     identityError.value = ''
+    identityErrorRaw.value = ''
   } catch (e: any) {
     identity.value = null
     identityState.value = 'error'
-    identityError.value = e?.errorCode === 'LOGIN_REQUIRED' ? '未登录' : e?.message || '请求失败'
+    const raw = e?.message || '请求失败'
+    identityErrorRaw.value = raw
+    if (e?.errorCode === 'LOGIN_REQUIRED') identityError.value = '未登录'
+    else if (e?.status >= 500 || /HTTP 5\d\d/.test(raw)) identityError.value = '服务暂不可用'
+    else identityError.value = e?.errorCode || '连接失败'
   }
 }
 

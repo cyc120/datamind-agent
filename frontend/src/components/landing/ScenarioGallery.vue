@@ -1,46 +1,50 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from '../ui/AppIcon.vue'
 import wikiGraphShot from '../../assets/landing/wiki-graph.webp'
 import reasoningCardShot from '../../assets/landing/reasoning-card.webp'
+import {
+  CAD_FEATURE_POINTS,
+  FORMAT_PIPELINE_ITEMS,
+  STAR_EDGES,
+  STAR_NODES,
+  type CadFeaturePoint,
+  type FormatPipelineItem,
+  type StarNode,
+} from './landingPitchData'
 
 const router = useRouter()
 
-/** 发光知识星图交互节点（悬停/点击点亮邻域连线） */
-interface StarNode {
-  id: string
-  label: string
-  x: number
-  y: number
-  color: string
-}
+/** 展厅 1：5 类多格式文件交互聚焦 */
+const activeFormatId = ref<FormatPipelineItem['id']>('pdf')
+const activeFormat = computed<FormatPipelineItem>(
+  () => FORMAT_PIPELINE_ITEMS.find((f) => f.id === activeFormatId.value) ?? FORMAT_PIPELINE_ITEMS[0],
+)
 
-const STAR_NODES: StarNode[] = [
-  { id: 'center', label: '问答结论', x: 220, y: 112, color: '#2563eb' },
-  { id: 'sales', label: '经营指标', x: 96, y: 54, color: '#0ea5e9' },
-  { id: 'policy', label: '制度规范', x: 348, y: 52, color: '#7c3aed' },
-  { id: 'cad', label: '工程图纸', x: 84, y: 174, color: '#0d9488' },
-  { id: 'rule', label: '专家裁决', x: 356, y: 174, color: '#ea580c' },
-  { id: 'version', label: '版本追溯', x: 220, y: 204, color: '#16a34a' },
-]
+/** 展厅 2：CAD 蓝图 3 个工程要素交互锁定 */
+const activeCadId = ref<CadFeaturePoint['id']>('rightHole')
+const activeCad = computed<CadFeaturePoint>(
+  () => CAD_FEATURE_POINTS.find((c) => c.id === activeCadId.value) ?? CAD_FEATURE_POINTS[0],
+)
 
-const STAR_EDGES: Array<[string, string]> = [
-  ['center', 'sales'],
-  ['center', 'policy'],
-  ['center', 'cad'],
-  ['center', 'rule'],
-  ['center', 'version'],
-  ['sales', 'policy'],
-  ['cad', 'version'],
-  ['policy', 'rule'],
-]
-
+/** 展厅 3：发光知识星图交互节点 + 邻域关联透视 */
 const activeStar = ref<string>('center')
 
 function starById(id: string): StarNode {
   return STAR_NODES.find((n) => n.id === id) ?? STAR_NODES[0]
 }
+
+const activeStarNode = computed<StarNode>(() => starById(activeStar.value))
+
+const activeStarNeighbors = computed<StarNode[]>(() => {
+  const neighborIds = new Set<string>()
+  for (const [a, b] of STAR_EDGES) {
+    if (a === activeStar.value) neighborIds.add(b)
+    else if (b === activeStar.value) neighborIds.add(a)
+  }
+  return STAR_NODES.filter((n) => neighborIds.has(n.id))
+})
 
 function isStarEdgeActive(a: string, b: string): boolean {
   return a === activeStar.value || b === activeStar.value
@@ -53,7 +57,11 @@ function isStarNeighbor(id: string): boolean {
   )
 }
 
-/** 实机产品截图按需灯箱（保持画廊简洁，点击可放大细看真实界面） */
+function formatPathD(y: number): string {
+  return y === 120 ? 'M 146 120 L 272 120' : `M 146 ${y} C 212 ${y}, 228 120, 272 120`
+}
+
+/** 实机产品截图按需灯箱（支持 Esc 关闭 + ←/→ 切换两张实景图） */
 const previewOpen = ref(false)
 const previewTab = ref<'wiki' | 'reasoning'>('wiki')
 
@@ -66,8 +74,23 @@ function closePreview(): void {
   previewOpen.value = false
 }
 
+function goPreviewTarget(): void {
+  const target =
+    previewTab.value === 'wiki'
+      ? { path: '/app', query: { panel: 'wiki' } }
+      : { path: '/app' }
+  closePreview()
+  void router.push(target)
+}
+
 function onKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && previewOpen.value) closePreview()
+  if (!previewOpen.value) return
+  if (e.key === 'Escape') {
+    closePreview()
+  } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    e.preventDefault()
+    previewTab.value = previewTab.value === 'wiki' ? 'reasoning' : 'wiki'
+  }
 }
 
 onMounted(() => {
@@ -87,10 +110,13 @@ onBeforeUnmount(() => {
         <h2 class="g-title">
           文档、表格、图纸，统统变成<span class="g-hl">会思考的企业资产</span>
         </h2>
+        <p class="g-sub">
+          点击或悬停下方任意文件格式、图纸尺寸标注或星图节点，即可现场体验多模态解析与图谱追溯细节。
+        </p>
       </div>
 
       <div class="g-grid">
-        <!-- 展厅 1（通栏大画幅）：全格式汇聚流动画 -->
+        <!-- 展厅 1（通栏大画幅）：可交互 5 格式汇聚流 -->
         <article class="g-card span-full">
           <div class="gc-copy">
             <span class="gc-tag">全格式统一理解</span>
@@ -98,6 +124,22 @@ onBeforeUnmount(() => {
             <p class="gc-desc">
               无需人工反复整理搬运，多格式资料进入统一智能解析与复核闸门，自动转化为可追溯、可问答的高可信知识资产。
             </p>
+            <div class="gc-format-pills" role="tablist" aria-label="切换资料格式预览">
+              <button
+                v-for="fmt in FORMAT_PIPELINE_ITEMS"
+                :key="fmt.id"
+                type="button"
+                role="tab"
+                class="fp-pill"
+                :class="{ 'is-active': activeFormatId === fmt.id }"
+                :aria-selected="activeFormatId === fmt.id"
+                @mouseenter="activeFormatId = fmt.id"
+                @click="activeFormatId = fmt.id"
+              >
+                <span class="fp-dot" :style="{ background: fmt.color }" aria-hidden="true" />
+                <span>{{ fmt.label }}</span>
+              </button>
+            </div>
             <div class="gc-actions">
               <button type="button" class="gc-btn" @click="router.push('/files')">
                 <span>体验文件解析中心</span>
@@ -109,11 +151,11 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 原创矢量流动动画：五类文件流向发光核心，产出可信知识卡 -->
-          <div class="gc-visual flow-visual" aria-hidden="true">
-            <svg class="flow-svg" viewBox="0 0 560 240" fill="none">
+          <!-- 原创矢量流动动画：随点击/悬停实时切换聚焦光路与右侧产出卡片 -->
+          <div class="gc-visual flow-visual">
+            <svg class="flow-svg" viewBox="0 0 584 240" fill="none" role="img" :aria-label="`多格式解析示意：${activeFormat.label}`">
               <defs>
-                <linearGradient id="convGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <linearGradient id="sg-conv-grad" x1="0%" y1="0%" x2="100%" y2="0%">
                   <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.3" />
                   <stop offset="50%" stop-color="#2563eb" stop-opacity="0.95" />
                   <stop offset="100%" stop-color="#06b6d4" stop-opacity="0.95" />
@@ -121,73 +163,111 @@ onBeforeUnmount(() => {
               </defs>
 
               <!-- 左侧 5 条汇聚光路 -->
-              <g stroke="rgba(29, 78, 216, 0.14)" stroke-width="1.8">
-                <path d="M 146 32 C 212 32, 228 120, 272 120" />
-                <path d="M 146 76 C 212 76, 228 120, 272 120" />
-                <path d="M 146 120 L 272 120" />
-                <path d="M 146 164 C 212 164, 228 120, 272 120" />
-                <path d="M 146 208 C 212 208, 228 120, 272 120" />
-                <path d="M 326 120 L 392 120" />
+              <g>
+                <path
+                  v-for="fmt in FORMAT_PIPELINE_ITEMS"
+                  :key="`track-${fmt.id}`"
+                  :d="formatPathD(fmt.y)"
+                  :stroke="activeFormatId === fmt.id ? fmt.color : 'rgba(29, 78, 216, 0.14)'"
+                  :stroke-opacity="activeFormatId === fmt.id ? 0.55 : 1"
+                  :stroke-width="activeFormatId === fmt.id ? 2.4 : 1.6"
+                />
+                <path d="M 326 120 L 392 120" stroke="rgba(29, 78, 216, 0.24)" stroke-width="2" />
               </g>
 
               <!-- 流动光粒子 -->
-              <g stroke="url(#convGrad)" stroke-width="2.6" stroke-linecap="round">
-                <path d="M 146 32 C 212 32, 228 120, 272 120" stroke-dasharray="22 130" class="g-stream s1" />
-                <path d="M 146 76 C 212 76, 228 120, 272 120" stroke-dasharray="22 130" class="g-stream s2" />
-                <path d="M 146 120 L 272 120" stroke-dasharray="22 130" class="g-stream s3" />
-                <path d="M 146 164 C 212 164, 228 120, 272 120" stroke-dasharray="22 130" class="g-stream s4" />
-                <path d="M 146 208 C 212 208, 228 120, 272 120" stroke-dasharray="22 130" class="g-stream s5" />
-                <path d="M 326 120 L 392 120" stroke-dasharray="16 42" class="g-stream s2" />
+              <g stroke-linecap="round">
+                <path
+                  v-for="(fmt, idx) in FORMAT_PIPELINE_ITEMS"
+                  :key="`stream-${fmt.id}`"
+                  :d="formatPathD(fmt.y)"
+                  :stroke="activeFormatId === fmt.id ? fmt.color : 'url(#sg-conv-grad)'"
+                  :stroke-opacity="activeFormatId === fmt.id ? 1 : 0.35"
+                  :stroke-width="activeFormatId === fmt.id ? 3.2 : 2.1"
+                  stroke-dasharray="22 130"
+                  class="g-stream"
+                  :class="`s${idx + 1}`"
+                />
+                <path
+                  d="M 326 120 L 392 120"
+                  :stroke="activeFormat.color"
+                  stroke-width="3"
+                  stroke-dasharray="16 42"
+                  class="g-stream s2"
+                />
               </g>
 
-              <!-- 左侧 5 类资料胶囊 -->
+              <!-- 左侧 5 类可交互资料胶囊 -->
               <g>
-                <rect x="8" y="16" width="138" height="32" rx="10" fill="#ffffff" stroke="rgba(15,23,42,0.12)" />
-                <circle cx="24" cy="32" r="4" fill="#2563eb" />
-                <text x="36" y="37" class="fv-chip">原生 PDF 报告</text>
-
-                <rect x="8" y="60" width="138" height="32" rx="10" fill="#ffffff" stroke="rgba(15,23,42,0.12)" />
-                <circle cx="24" cy="76" r="4" fill="#0891b2" />
-                <text x="36" y="81" class="fv-chip">扫描件 OCR</text>
-
-                <rect x="8" y="104" width="138" height="32" rx="10" fill="#ffffff" stroke="rgba(15,23,42,0.12)" />
-                <circle cx="24" cy="120" r="4" fill="#7c3aed" />
-                <text x="36" y="125" class="fv-chip">复杂数学公式</text>
-
-                <rect x="8" y="148" width="138" height="32" rx="10" fill="#ffffff" stroke="rgba(15,23,42,0.12)" />
-                <circle cx="24" cy="164" r="4" fill="#16a34a" />
-                <text x="36" y="169" class="fv-chip">Office 表格/PPT</text>
-
-                <rect x="8" y="192" width="138" height="32" rx="10" fill="#ffffff" stroke="rgba(15,23,42,0.12)" />
-                <circle cx="24" cy="208" r="4" fill="#ea580c" />
-                <text x="36" y="213" class="fv-chip">CAD 工程图纸</text>
+                <g
+                  v-for="fmt in FORMAT_PIPELINE_ITEMS"
+                  :key="`chip-${fmt.id}`"
+                  class="svg-chip-btn"
+                  role="button"
+                  tabindex="0"
+                  :aria-label="`聚焦资料格式：${fmt.label}`"
+                  @mouseenter="activeFormatId = fmt.id"
+                  @focus="activeFormatId = fmt.id"
+                  @click="activeFormatId = fmt.id"
+                  @keydown.enter.prevent="activeFormatId = fmt.id"
+                  @keydown.space.prevent="activeFormatId = fmt.id"
+                >
+                  <rect
+                    x="8"
+                    :y="fmt.y - 16"
+                    width="138"
+                    height="32"
+                    rx="10"
+                    :fill="activeFormatId === fmt.id ? '#eff6ff' : '#ffffff'"
+                    :stroke="activeFormatId === fmt.id ? fmt.color : 'rgba(15,23,42,0.12)'"
+                    :stroke-width="activeFormatId === fmt.id ? 1.8 : 1"
+                  />
+                  <circle cx="24" :cy="fmt.y" r="4.2" :fill="fmt.color" />
+                  <text x="36" :y="fmt.y + 5" class="fv-chip">{{ fmt.label }}</text>
+                </g>
               </g>
 
               <!-- 中央发光解析核 -->
               <g transform="translate(298, 120)">
-                <circle r="38" stroke="#2563eb" stroke-width="1.2" class="core-wave" />
+                <circle r="38" :stroke="activeFormat.color" stroke-width="1.3" class="core-wave" />
                 <circle r="28" fill="#1d4ed8" />
                 <path d="M 0 -11 L 11 8 H -11 Z" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" />
                 <circle cx="0" cy="2" r="2.8" fill="#38bdf8" />
               </g>
 
-              <!-- 右侧产出的可信知识卡片 -->
-              <g transform="translate(392, 54)" class="float-card">
-                <rect width="154" height="132" rx="16" fill="#ffffff" stroke="rgba(29,78,216,0.28)" stroke-width="1.5" />
-                <rect x="14" y="16" width="84" height="22" rx="99" fill="rgba(21,128,61,0.12)" />
-                <text x="56" y="31" text-anchor="middle" class="fv-ok">已复核可检索</text>
-                <text x="16" y="64" class="fv-title">高可信知识底座</text>
-                <text x="16" y="88" class="fv-sub">● 保留原页定位坐标</text>
-                <text x="16" y="109" class="fv-sub">● 人工审批通过入库</text>
+              <!-- 右侧产出的可信知识卡片（随左侧格式实时切换） -->
+              <g transform="translate(390, 50)" class="float-card">
+                <rect
+                  width="184"
+                  height="140"
+                  rx="16"
+                  fill="#ffffff"
+                  :stroke="activeFormat.color"
+                  stroke-opacity="0.45"
+                  stroke-width="1.6"
+                />
+                <rect x="14" y="15" width="112" height="22" rx="99" fill="rgba(21,128,61,0.12)" />
+                <text x="70" y="30" text-anchor="middle" class="fv-ok">{{ activeFormat.badge }}</text>
+                <text x="15" y="64" class="fv-title">{{ activeFormat.cardTitle }}</text>
+                <text x="15" y="90" class="fv-sub">● {{ activeFormat.bullet1 }}</text>
+                <text x="15" y="113" class="fv-sub">● {{ activeFormat.bullet2 }}</text>
               </g>
             </svg>
           </div>
         </article>
 
-        <!-- 展厅 2（左半）：动态激光扫描 CAD 工程蓝图 -->
+        <!-- 展厅 2（左半）：可交互激光扫描 CAD 工程蓝图 -->
         <article class="g-card">
-          <div class="gc-visual cad-visual" aria-hidden="true">
-            <svg class="cad-svg" viewBox="0 0 420 200" fill="none">
+          <div class="gc-visual cad-visual">
+            <svg class="cad-svg" viewBox="0 0 420 200" fill="none" role="img" :aria-label="`CAD 图纸尺寸核验：${activeCad.label}`">
+              <defs>
+                <linearGradient id="sg-cad-laser" x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stop-color="#22d3ee" stop-opacity="0" />
+                  <stop offset="50%" stop-color="#22d3ee" stop-opacity="0.9" />
+                  <stop offset="100%" stop-color="#22d3ee" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+
               <!-- 精密网格背景线 -->
               <line x1="20" y1="30" x2="400" y2="30" stroke="rgba(56,189,248,0.18)" stroke-dasharray="4 4" />
               <line x1="68" y1="22" x2="68" y2="176" stroke="rgba(148,163,184,0.16)" />
@@ -202,36 +282,127 @@ onBeforeUnmount(() => {
                 stroke-linejoin="round"
               />
               <!-- 中心腰形槽 -->
-              <rect x="162" y="86" width="96" height="24" rx="12" fill="rgba(15,23,42,0.8)" stroke="#60a5fa" stroke-width="1.6" />
+              <rect x="162" y="86" width="96" height="24" rx="12" fill="rgba(15,23,42,0.82)" stroke="#60a5fa" stroke-width="1.6" />
 
-              <!-- 左侧定位孔 -->
-              <circle cx="108" cy="104" r="16" fill="rgba(15,23,42,0.9)" stroke="#93c5fd" stroke-width="1.8" />
-              <line x1="86" y1="104" x2="130" y2="104" stroke="#38bdf8" stroke-dasharray="3 3" />
-              <line x1="108" y1="82" x2="108" y2="126" stroke="#38bdf8" stroke-dasharray="3 3" />
+              <!-- 左侧定位孔（可点击聚焦） -->
+              <g
+                class="cad-hotspot"
+                role="button"
+                tabindex="0"
+                aria-label="检查左侧定位孔"
+                @mouseenter="activeCadId = 'leftHole'"
+                @focus="activeCadId = 'leftHole'"
+                @click="activeCadId = 'leftHole'"
+                @keydown.enter.prevent="activeCadId = 'leftHole'"
+                @keydown.space.prevent="activeCadId = 'leftHole'"
+              >
+                <circle
+                  cx="108"
+                  cy="104"
+                  r="16"
+                  fill="rgba(15,23,42,0.9)"
+                  :stroke="activeCadId === 'leftHole' ? '#38bdf8' : '#93c5fd'"
+                  :stroke-width="activeCadId === 'leftHole' ? 2.4 : 1.8"
+                />
+                <circle
+                  v-if="activeCadId === 'leftHole'"
+                  cx="108"
+                  cy="104"
+                  r="24"
+                  stroke="#38bdf8"
+                  stroke-width="1.6"
+                  stroke-dasharray="5 4"
+                  class="cad-lock"
+                />
+                <line x1="86" y1="104" x2="130" y2="104" stroke="#38bdf8" stroke-dasharray="3 3" />
+                <line x1="108" y1="82" x2="108" y2="126" stroke="#38bdf8" stroke-dasharray="3 3" />
+              </g>
 
-              <!-- 右侧核验目标孔 + 动态雷达锁定环 -->
-              <circle cx="312" cy="104" r="16" fill="rgba(15,23,42,0.9)" stroke="#fb923c" stroke-width="2" />
-              <circle cx="312" cy="104" r="24" stroke="#fb923c" stroke-width="1.5" stroke-dasharray="5 4" class="cad-lock" />
-              <line x1="290" y1="104" x2="334" y2="104" stroke="#fb923c" stroke-dasharray="3 3" />
-              <line x1="312" y1="82" x2="312" y2="126" stroke="#fb923c" stroke-dasharray="3 3" />
+              <!-- 右侧核验目标孔（可点击聚焦） -->
+              <g
+                class="cad-hotspot"
+                role="button"
+                tabindex="0"
+                aria-label="检查右侧核验目标孔"
+                @mouseenter="activeCadId = 'rightHole'"
+                @focus="activeCadId = 'rightHole'"
+                @click="activeCadId = 'rightHole'"
+                @keydown.enter.prevent="activeCadId = 'rightHole'"
+                @keydown.space.prevent="activeCadId = 'rightHole'"
+              >
+                <circle
+                  cx="312"
+                  cy="104"
+                  r="16"
+                  fill="rgba(15,23,42,0.9)"
+                  :stroke="activeCadId === 'rightHole' ? '#fb923c' : '#fdba74'"
+                  :stroke-width="activeCadId === 'rightHole' ? 2.4 : 1.8"
+                />
+                <circle
+                  v-if="activeCadId === 'rightHole'"
+                  cx="312"
+                  cy="104"
+                  r="24"
+                  stroke="#fb923c"
+                  stroke-width="1.6"
+                  stroke-dasharray="5 4"
+                  class="cad-lock"
+                />
+                <line x1="290" y1="104" x2="334" y2="104" stroke="#fb923c" stroke-dasharray="3 3" />
+                <line x1="312" y1="82" x2="312" y2="126" stroke="#fb923c" stroke-dasharray="3 3" />
+              </g>
 
-              <!-- 顶部尺寸标尺 -->
-              <line x1="68" y1="42" x2="352" y2="42" stroke="#38bdf8" stroke-width="1.5" />
-              <polygon points="68,42 76,38 76,46" fill="#38bdf8" />
-              <polygon points="352,42 344,38 344,46" fill="#38bdf8" />
-              <rect x="152" y="28" width="116" height="26" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.4" />
-              <text x="210" y="45" text-anchor="middle" class="cad-dim">120.0 mm · 合格</text>
+              <!-- 顶部尺寸标尺（可点击聚焦） -->
+              <g
+                class="cad-hotspot"
+                role="button"
+                tabindex="0"
+                aria-label="检查总长基准尺寸"
+                @mouseenter="activeCadId = 'length'"
+                @focus="activeCadId = 'length'"
+                @click="activeCadId = 'length'"
+                @keydown.enter.prevent="activeCadId = 'length'"
+                @keydown.space.prevent="activeCadId = 'length'"
+              >
+                <line x1="68" y1="42" x2="352" y2="42" stroke="#38bdf8" stroke-width="1.5" />
+                <polygon points="68,42 76,38 76,46" fill="#38bdf8" />
+                <polygon points="352,42 344,38 344,46" fill="#38bdf8" />
+                <rect
+                  x="134"
+                  y="27"
+                  width="152"
+                  height="28"
+                  rx="8"
+                  fill="#0f172a"
+                  :stroke="activeCadId === 'length' ? '#34d399' : '#38bdf8'"
+                  :stroke-width="activeCadId === 'length' ? 2 : 1.4"
+                />
+                <text x="210" y="45" text-anchor="middle" class="cad-dim">{{ activeCad.value }}</text>
+              </g>
 
               <!-- 左右来回扫过的垂直激光束 -->
-              <rect x="0" y="22" width="4" height="154" fill="url(#cadLaser)" class="cad-scanner" />
-              <defs>
-                <linearGradient id="cadLaser" x1="0%" y1="0%" x2="0%" y2="100%">
-                  <stop offset="0%" stop-color="#22d3ee" stop-opacity="0" />
-                  <stop offset="50%" stop-color="#22d3ee" stop-opacity="0.9" />
-                  <stop offset="100%" stop-color="#22d3ee" stop-opacity="0" />
-                </linearGradient>
-              </defs>
+              <rect x="0" y="22" width="4" height="154" fill="url(#sg-cad-laser)" class="cad-scanner" />
             </svg>
+
+            <!-- CAD 实时要素选择与公差状态条 -->
+            <div class="cad-hud">
+              <div class="cad-hud-tabs">
+                <button
+                  v-for="pt in CAD_FEATURE_POINTS"
+                  :key="pt.id"
+                  type="button"
+                  class="cad-chip"
+                  :class="{ 'is-active': activeCadId === pt.id }"
+                  @click="activeCadId = pt.id"
+                >
+                  {{ pt.label }}
+                </button>
+              </div>
+              <p class="cad-hud-note">
+                <span class="cad-status-pill" :class="`tone-${activeCad.tone}`">{{ activeCad.statusText }}</span>
+                <span>{{ activeCad.detail }}</span>
+              </p>
+            </div>
           </div>
 
           <div class="gc-body">
@@ -251,7 +422,7 @@ onBeforeUnmount(() => {
           </div>
         </article>
 
-        <!-- 展厅 3（右半）：交互发光企业知识星图 -->
+        <!-- 展厅 3（右半）：交互发光企业知识星图 + 实时节点关联透视 -->
         <article class="g-card">
           <div class="gc-visual star-visual">
             <svg
@@ -269,8 +440,8 @@ onBeforeUnmount(() => {
                   :y1="starById(a).y"
                   :x2="starById(b).x"
                   :y2="starById(b).y"
-                  :stroke="isStarEdgeActive(a, b) ? '#2563eb' : 'rgba(15, 23, 42, 0.14)'"
-                  :stroke-width="isStarEdgeActive(a, b) ? 2 : 1.2"
+                  :stroke="isStarEdgeActive(a, b) ? activeStarNode.color : 'rgba(15, 23, 42, 0.14)'"
+                  :stroke-width="isStarEdgeActive(a, b) ? 2.2 : 1.2"
                   class="star-edge"
                 />
               </g>
@@ -316,13 +487,34 @@ onBeforeUnmount(() => {
                 <text :x="node.x - 18" :y="node.y + 5" class="star-label">{{ node.label }}</text>
               </g>
             </svg>
+
+            <!-- 节点关联透视条：可一键跳转到相邻节点 -->
+            <div class="star-hud">
+              <div class="sh-head">
+                <span class="sh-dot" :style="{ background: activeStarNode.color }" aria-hidden="true" />
+                <strong>{{ activeStarNode.label }}</strong>
+                <span class="sh-role">{{ activeStarNode.role }}</span>
+                <div class="sh-neighbors">
+                  <button
+                    v-for="nb in activeStarNeighbors"
+                    :key="nb.id"
+                    type="button"
+                    class="sh-nb-btn"
+                    @click="activeStar = nb.id"
+                  >
+                    → {{ nb.label }}
+                  </button>
+                </div>
+              </div>
+              <p class="sh-desc">{{ activeStarNode.summary }}</p>
+            </div>
           </div>
 
           <div class="gc-body">
             <span class="gc-tag">越用越懂业务</span>
             <h3 class="gc-title">每次问答沉淀为企业知识星图，换版自动提醒</h3>
             <p class="gc-desc">
-              回答不再聊完即焚——系统自动把业务实体、指标口径、制度结论编织成图谱，悬停节点即可纵览关联脉络。
+              回答不再聊完即焚——系统自动把业务实体、指标口径、制度结论编织成图谱，悬停或点击节点即可纵览关联脉络。
             </p>
             <div class="gc-row-links">
               <button
@@ -347,65 +539,88 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 按需打开的实机界面高清灯箱 -->
+    <!-- 按需打开的实机界面高清灯箱（带丝滑过渡 + 键盘 ←/→ 切换 + 直达入口） -->
     <Teleport to="body">
-      <div
-        v-if="previewOpen"
-        class="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="产品实机界面预览"
-        @click.self="closePreview"
-      >
-        <div class="modal-card">
-          <div class="modal-head">
-            <div class="modal-tabs">
-              <button
-                type="button"
-                class="mtab"
-                :class="{ 'is-active': previewTab === 'wiki' }"
-                @click="previewTab = 'wiki'"
-              >
-                知识图谱实景
-              </button>
-              <button
-                type="button"
-                class="mtab"
-                :class="{ 'is-active': previewTab === 'reasoning' }"
-                @click="previewTab = 'reasoning'"
-              >
-                证据推理星链实景
-              </button>
+      <Transition name="modal-fade">
+        <div
+          v-if="previewOpen"
+          class="modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="产品实机界面预览"
+          @click.self="closePreview"
+        >
+          <div class="modal-card">
+            <div class="modal-head">
+              <div class="modal-tabs" role="tablist" aria-label="切换实机界面截图">
+                <button
+                  type="button"
+                  role="tab"
+                  class="mtab"
+                  :class="{ 'is-active': previewTab === 'wiki' }"
+                  :aria-selected="previewTab === 'wiki'"
+                  @click="previewTab = 'wiki'"
+                >
+                  知识图谱实景
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="mtab"
+                  :class="{ 'is-active': previewTab === 'reasoning' }"
+                  :aria-selected="previewTab === 'reasoning'"
+                  @click="previewTab = 'reasoning'"
+                >
+                  证据推理星链实景
+                </button>
+              </div>
+              <div class="modal-right">
+                <button type="button" class="modal-go" @click="goPreviewTarget">
+                  <span>进入真实界面</span>
+                  <AppIcon name="chevron-right" :size="14" />
+                </button>
+                <button
+                  type="button"
+                  class="modal-close"
+                  aria-label="关闭实机界面预览"
+                  title="关闭实机界面预览（Esc）"
+                  @click="closePreview"
+                >
+                  <AppIcon name="close" :size="16" />
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              class="modal-close"
-              aria-label="关闭实机界面预览"
-              title="关闭实机界面预览"
-              @click="closePreview"
-            >
-              <AppIcon name="close" :size="16" />
-            </button>
-          </div>
-          <div class="modal-body">
-            <img
-              class="modal-img"
-              :src="previewTab === 'wiki' ? wikiGraphShot : reasoningCardShot"
-              :alt="previewTab === 'wiki' ? '知识图谱实景截图' : '证据推理星链实景截图'"
-            />
+            <div class="modal-body">
+              <img
+                class="modal-img"
+                :src="previewTab === 'wiki' ? wikiGraphShot : reasoningCardShot"
+                :alt="previewTab === 'wiki' ? '知识图谱实景截图' : '证据推理星链实景截图'"
+              />
+            </div>
+            <div class="modal-foot">
+              <span>
+                {{
+                  previewTab === 'wiki'
+                    ? '知识图谱工作台：词条目录、力导向关系图、侧栏速览与原页出处溯源一屏联动。'
+                    : '证据推理星链：将 SQL 查询、结果行、检索片段与答案主张编织为可逐卡核验的有向图。'
+                }}
+              </span>
+              <span class="modal-kbd tabular-mono">← / → 切换 · Esc 关闭</span>
+            </div>
           </div>
         </div>
-      </div>
+      </Transition>
     </Teleport>
   </section>
 </template>
 
 <style scoped>
 .gallery-sec {
-  padding: 112px 0;
+  padding: 108px 0;
   background: var(--color-surface-subtle);
   border-top: 1px solid var(--color-line);
   border-bottom: 1px solid var(--color-line);
+  scroll-margin-top: 68px;
 }
 
 .g-wrap {
@@ -416,8 +631,8 @@ onBeforeUnmount(() => {
 
 .g-head {
   text-align: center;
-  max-width: 960px;
-  margin: 0 auto 52px;
+  max-width: 900px;
+  margin: 0 auto 48px;
 }
 
 .g-kicker {
@@ -428,16 +643,17 @@ onBeforeUnmount(() => {
   padding: 5px 14px;
   border-radius: 999px;
   background: var(--color-accent-soft);
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .g-title {
   margin: 0;
-  font-size: clamp(2rem, 3.6vw, 3rem);
+  font-size: clamp(2rem, 3.5vw, 2.95rem);
   font-weight: 800;
   line-height: 1.18;
   letter-spacing: -0.03em;
   color: var(--color-text);
+  text-wrap: balance;
 }
 
 .g-hl {
@@ -446,6 +662,15 @@ onBeforeUnmount(() => {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+.g-sub {
+  margin: 14px auto 0;
+  max-width: 640px;
+  font-size: 15.5px;
+  line-height: 1.7;
+  color: var(--color-muted);
+  text-wrap: balance;
 }
 
 .g-grid {
@@ -479,23 +704,23 @@ onBeforeUnmount(() => {
 }
 
 .gc-copy {
-  padding: 36px 34px;
+  padding: 34px 32px;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
 .gc-body {
-  padding: 26px 28px 30px;
+  padding: 24px 26px 28px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
   flex: 1;
 }
 
 .gc-tag {
   align-self: flex-start;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--color-accent);
   padding: 4px 11px;
@@ -505,7 +730,7 @@ onBeforeUnmount(() => {
 
 .gc-title {
   margin: 0;
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 800;
   line-height: 1.3;
   letter-spacing: -0.02em;
@@ -514,9 +739,45 @@ onBeforeUnmount(() => {
 
 .gc-desc {
   margin: 0;
-  font-size: 15px;
+  font-size: 14.5px;
   line-height: 1.72;
   color: var(--color-body);
+}
+
+.gc-format-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.fp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface-subtle);
+  color: var(--color-body);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s, color 0.16s;
+}
+
+.fp-pill:hover,
+.fp-pill.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.fp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
 }
 
 .gc-actions,
@@ -582,10 +843,12 @@ onBeforeUnmount(() => {
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;
+  transition: gap 0.16s, color 0.16s;
 }
 
 .gc-link:hover {
   color: var(--color-accent-hover);
+  gap: 8px;
 }
 
 .gc-preview-link {
@@ -612,7 +875,7 @@ onBeforeUnmount(() => {
 
 /* ── 展厅 1 视觉区 ── */
 .flow-visual {
-  padding: 24px 26px 24px 10px;
+  padding: 24px 24px 24px 10px;
   background: radial-gradient(circle at 60% 50%, rgba(29, 78, 216, 0.06), transparent 70%);
 }
 
@@ -620,6 +883,15 @@ onBeforeUnmount(() => {
   width: 100%;
   height: auto;
   display: block;
+}
+
+.svg-chip-btn {
+  cursor: pointer;
+  outline: none;
+}
+
+.svg-chip-btn rect {
+  transition: fill 0.18s, stroke 0.18s, stroke-width 0.18s;
 }
 
 .fv-chip {
@@ -631,21 +903,21 @@ onBeforeUnmount(() => {
 
 .fv-ok {
   font-family: var(--font-sans);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   fill: #15803d;
 }
 
 .fv-title {
   font-family: var(--font-sans);
-  font-size: 14.5px;
+  font-size: 13.5px;
   font-weight: 700;
   fill: #0f172a;
 }
 
 .fv-sub {
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: 11px;
   fill: #475569;
 }
 
@@ -699,18 +971,21 @@ onBeforeUnmount(() => {
 @keyframes floatGentle {
   0%,
   100% {
-    transform: translate(392px, 54px);
+    transform: translate(390px, 50px);
   }
   50% {
-    transform: translate(392px, 48px);
+    transform: translate(390px, 44px);
   }
 }
 
-/* ── 展厅 2：深蓝 CAD 激光扫描画布 ── */
+/* ── 展厅 2：深蓝 CAD 激光扫描画布 + 实时公差 HUD ── */
 .cad-visual {
-  padding: 20px 22px;
+  padding: 18px 20px 16px;
   background: linear-gradient(155deg, #0b1428 0%, #101c36 100%);
   border-bottom: 1px solid var(--color-line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .cad-svg {
@@ -719,9 +994,14 @@ onBeforeUnmount(() => {
   display: block;
 }
 
+.cad-hotspot {
+  cursor: pointer;
+  outline: none;
+}
+
 .cad-dim {
   font-family: var(--font-sans);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   fill: #7dd3fc;
 }
@@ -743,6 +1023,7 @@ onBeforeUnmount(() => {
 
 .cad-scanner {
   animation: cadSweep 3.8s ease-in-out infinite;
+  pointer-events: none;
 }
 
 @keyframes cadSweep {
@@ -757,13 +1038,86 @@ onBeforeUnmount(() => {
   }
 }
 
-/* ── 展厅 3：交互发光知识星图 ── */
+.cad-hud {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.76);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cad-hud-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cad-chip {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+
+.cad-chip:hover,
+.cad-chip.is-active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #ffffff;
+}
+
+.cad-hud-note {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.cad-status-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cad-status-pill.tone-ok {
+  background: rgba(52, 211, 153, 0.18);
+  color: #6ee7b7;
+}
+
+.cad-status-pill.tone-info {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+
+.cad-status-pill.tone-warn {
+  background: rgba(251, 146, 60, 0.2);
+  color: #fdba74;
+}
+
+/* ── 展厅 3：交互发光知识星图 + 关联透视 ── */
 .star-visual {
-  padding: 12px 18px;
+  padding: 12px 18px 16px;
   background:
-    radial-gradient(circle at 50% 48%, rgba(29, 78, 216, 0.06), transparent 65%),
+    radial-gradient(circle at 50% 44%, rgba(29, 78, 216, 0.06), transparent 65%),
     #f8fafc;
   border-bottom: 1px solid var(--color-line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .star-svg {
@@ -811,16 +1165,95 @@ onBeforeUnmount(() => {
   }
 }
 
+.star-hud {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sh-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.sh-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.sh-head strong {
+  font-size: 13.5px;
+  color: var(--color-text);
+}
+
+.sh-role {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--color-surface-sunken);
+  color: var(--color-muted);
+}
+
+.sh-neighbors {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sh-nb-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface-subtle);
+  color: var(--color-accent);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.sh-nb-btn:hover {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
+.sh-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--color-body);
+}
+
 /* ── 实机界面灯箱 ── */
 .modal {
   position: fixed;
   inset: 0;
   z-index: 100;
-  background: rgba(15, 23, 42, 0.72);
+  background: rgba(15, 23, 42, 0.74);
   backdrop-filter: blur(8px);
   display: grid;
   place-items: center;
   padding: 24px;
+}
+
+.modal-fade-enter-active,
+.modal-fade-leave-active {
+  transition: opacity 0.2s ease;
+}
+.modal-fade-enter-from,
+.modal-fade-leave-to {
+  opacity: 0;
 }
 
 .modal-card {
@@ -831,20 +1264,28 @@ onBeforeUnmount(() => {
   border-radius: 20px;
   background: #ffffff;
   overflow: hidden;
-  box-shadow: 0 28px 80px rgba(15, 23, 42, 0.4);
+  box-shadow: 0 28px 80px rgba(15, 23, 42, 0.42);
 }
 
 .modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 13px 18px;
   background: var(--color-surface-subtle);
   border-bottom: 1px solid var(--color-line);
 }
 
 .modal-tabs {
   display: inline-flex;
+  gap: 8px;
+}
+
+.modal-right {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -866,6 +1307,25 @@ onBeforeUnmount(() => {
   color: var(--color-accent);
 }
 
+.modal-go {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 13px;
+  border-radius: 9px;
+  border: none;
+  background: var(--color-accent);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.modal-go:hover {
+  background: var(--color-accent-hover);
+}
+
 .modal-close {
   width: 34px;
   height: 34px;
@@ -876,6 +1336,11 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   cursor: pointer;
+}
+
+.modal-close:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-sunken);
 }
 
 .modal-body {
@@ -889,6 +1354,24 @@ onBeforeUnmount(() => {
   height: auto;
 }
 
+.modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 11px 18px;
+  background: var(--color-surface-subtle);
+  border-top: 1px solid var(--color-line);
+  font-size: 13px;
+  color: var(--color-body);
+}
+
+.modal-kbd {
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
 @media (max-width: 960px) {
   .g-grid,
   .span-full {
@@ -898,7 +1381,7 @@ onBeforeUnmount(() => {
     grid-column: span 1;
   }
   .flow-visual {
-    padding: 0 20px 24px;
+    padding: 0 18px 22px;
   }
 }
 
@@ -910,7 +1393,7 @@ onBeforeUnmount(() => {
     padding: 0 20px;
   }
   .gc-copy {
-    padding: 26px 22px 18px;
+    padding: 26px 20px 18px;
   }
 }
 

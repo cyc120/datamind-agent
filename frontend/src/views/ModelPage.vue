@@ -670,16 +670,18 @@ onMounted(async () => {
                 列表里的协议、是否填过密钥、是否启用，都是服务端下发的安全视图：
                 既没有密钥值，也没有敏感请求头的值。
               </p>
-              <p v-if="!profiles.length" class="mp-empty" data-testid="model-empty">
-                还没有任何接入配置。点右上「新建配置」，选一个预设、填入 API 密钥后「保存并启用」。
-              </p>
-              <p
-                v-if="!profiles.length && (config?.environment_fallback || config?.source === 'environment')"
-                class="mp-empty"
-              >
-                注意：环境变量里似乎有兜底密钥，问数可能仍在工作；但那些密钥不在本页的配置里，
-                这里既看不到、也不能证明它当前生效。
-              </p>
+              <template v-if="!profiles.length">
+                <p class="mp-empty" data-testid="model-empty">
+                  还没有任何接入配置。点右上「新建配置」，选一个预设、填入 API 密钥后「保存并启用」。
+                </p>
+                <p
+                  v-if="config?.environment_fallback || config?.source === 'environment'"
+                  class="mp-empty"
+                >
+                  注意：环境变量里似乎有兜底密钥，问数可能仍在工作；但那些密钥不在本页的配置里，
+                  这里既看不到、也不能证明它当前生效。
+                </p>
+              </template>
               <ProfileList
                 v-else
                 :items="profiles"

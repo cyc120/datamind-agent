@@ -48,6 +48,8 @@ const emit = defineEmits<{
 }>()
 
 const inputEl = ref<HTMLInputElement | null>(null)
+const dragDepth = ref(0)
+const dragActive = ref(false)
 
 function openPicker(): void {
   inputEl.value?.click()
@@ -61,18 +63,51 @@ function onPick(event: Event): void {
   if (files.length) emit('pick', files)
 }
 
+function onDragEnter(event: DragEvent): void {
+  if (props.running) return
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  dragDepth.value += 1
+  dragActive.value = true
+}
+
+function onDragOver(event: DragEvent): void {
+  if (props.running) return
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+}
+
+function onDragLeave(): void {
+  if (dragDepth.value > 0) dragDepth.value -= 1
+  if (dragDepth.value === 0) dragActive.value = false
+}
+
+function onDrop(event: DragEvent): void {
+  dragDepth.value = 0
+  dragActive.value = false
+  if (props.running) return
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (files.length) emit('pick', files)
+}
+
 function onProvenance(event: Event): void {
   emit('update:provenance', (event.target as HTMLSelectElement).value as UploadProvenance)
 }
 </script>
 
 <template>
-  <section class="fup-panel" data-testid="files-upload-panel">
+  <section
+    class="fup-panel"
+    :class="{ 'is-dragging': dragActive }"
+    data-testid="files-upload-panel"
+    @dragenter.prevent="onDragEnter"
+    @dragover.prevent="onDragOver"
+    @dragleave.prevent="onDragLeave"
+    @drop.prevent="onDrop"
+  >
     <header class="fup-head">
       <div class="fup-head-text">
         <h2 class="fup-h2">上传文件</h2>
         <p class="fup-sub">
-          提交文件原始内容；解析由独立后台处理器推进。解析完成不等于已复核，也不等于可检索。
+          点击「选择文件」或将文件拖拽至此区域提交原始内容；解析由独立后台处理器推进。解析完成不等于已复核，也不等于可检索。
         </p>
       </div>
       <button
@@ -94,6 +129,10 @@ function onProvenance(event: Event): void {
         @change="onPick"
       />
     </header>
+
+    <div v-if="dragActive" class="fup-drop-banner" role="status">
+      松开鼠标即可提交文件至本地预检与解析队列
+    </div>
 
     <div class="fup-controls">
       <label class="fup-label" for="files-provenance">来源类别</label>
@@ -165,6 +204,23 @@ function onProvenance(event: Event): void {
   padding: 18px 20px 20px;
   margin-bottom: 20px;
   box-shadow: var(--shadow-card);
+  transition: border-color 0.16s, background 0.16s, box-shadow 0.16s;
+}
+.fup-panel.is-dragging {
+  border-color: var(--color-accent);
+  background: rgba(29, 78, 216, 0.03);
+  box-shadow: 0 0 0 3px var(--color-accent-soft), var(--shadow-float);
+}
+.fup-drop-banner {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed rgba(29, 78, 216, 0.45);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: center;
 }
 .fup-head {
   display: flex;

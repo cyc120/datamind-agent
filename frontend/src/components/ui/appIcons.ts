@@ -27,6 +27,8 @@ export type AppIconName =
   | 'more'
   | 'send'
   | 'stop'
+  | 'play'
+  | 'pause'
   | 'copy'
   | 'check'
   | 'refresh'
@@ -35,6 +37,7 @@ export type AppIconName =
   | 'close'
   | 'external'
   | 'arrow-down'
+  | 'arrow-up'
   // 证据与工作台
   | 'split'
   | 'graph'
@@ -69,6 +72,8 @@ export const APP_ICONS: Record<AppIconName, string> = {
   more: 'M6 12v.01 M12 12v.01 M18 12v.01',
   send: 'M12 19V5 M6.5 10.5 12 5l5.5 5.5',
   stop: 'M7.5 7.5h9v9h-9Z',
+  play: 'M8 5.5 18.5 12 8 18.5V5.5Z',
+  pause: 'M8.5 5.5v13 M15.5 5.5v13',
   copy: 'M9 9h10a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 21H9a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 9 9Z M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5',
   check: 'M5 12.5 9.5 17 19 7.5',
   refresh: 'M20 12a8 8 0 1 1-2.3-5.6L20 8.5 M20 4v4.5h-4.5',
@@ -77,6 +82,7 @@ export const APP_ICONS: Record<AppIconName, string> = {
   close: 'M6.5 6.5 17.5 17.5 M17.5 6.5 6.5 17.5',
   external: 'M14 5h5v5 M19 5l-8.5 8.5 M10 6H6a1.5 1.5 0 0 0-1.5 1.5v10.5A1.5 1.5 0 0 0 6 19.5h10.5A1.5 1.5 0 0 0 18 18v-4',
   'arrow-down': 'M12 5v14 M6.5 13.5 12 19l5.5-5.5',
+  'arrow-up': 'M12 19V5 M6.5 10.5 12 5l5.5 5.5',
 
   // ── 证据与工作台 ──────────────────────────────────────────────────────────
   split: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Z M12 4v16',

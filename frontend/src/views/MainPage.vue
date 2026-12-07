@@ -185,6 +185,26 @@ function toggleSplitStage(): void {
   splitOpen.value = !splitOpen.value
 }
 
+function onViewTabKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  if (activeView.value === 'chat') {
+    activeView.value = 'graph'
+  } else {
+    activeView.value = 'chat'
+    splitOpen.value = false
+  }
+}
+
+function onMainKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || running.value || !selectedNode.value) return
+  const target = event.target as HTMLElement | null
+  if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+  if (activeView.value === 'graph' || splitActive.value) {
+    selectedNode.value = null
+  }
+}
+
 function canShowSplitStage(): boolean {
   const width = centerEl.value?.clientWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 0)
   return width >= 1180
@@ -399,7 +419,12 @@ async function showTranscript(id: string) {
  * SSE 回调持续写入，中途重建 messages 会让已产出的内容凭空消失；阻塞只多一句提示。
  */
 setBusyGuard(() => running.value)
-onBeforeUnmount(() => setBusyGuard(null))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onMainKeydown)
+  setBusyGuard(null)
+  chatController?.abort()
+  chatController = null
+})
 
 // activeId 是唯一的切换信号：侧边栏选中、深链启动、删除活动会话都会走到这里
 watch(
@@ -643,10 +668,17 @@ function resetAnswer(assistant: ChatMessage): void {
   assistant.stopped = false
   assistant.error = undefined
   assistant.content = ''
+  assistant.draft = undefined
+  assistant.draftTruncated = false
   assistant.thinking = []
   assistant.sqlResult = undefined
   assistant.citations = undefined
   assistant.industrialResult = undefined
+  assistant.clarification = undefined
+  assistant.turnsUsed = undefined
+  assistant.ragElapsedMs = undefined
+  assistant.traceLoading = false
+  assistant.traceError = undefined
   assistant.runStatus = undefined
   assistant.confidence = undefined
   assistant.runId = undefined
@@ -773,6 +805,7 @@ let uidSeq = 0
 const uid = () => `m-${Date.now()}-${uidSeq++}`
 
 onMounted(async () => {
+  window.addEventListener('keydown', onMainKeydown)
   // 服务健康 + 模型配置 + 读回上次连通性检测（三件事各自独立）
   void bootstrapModelAccess()
 
@@ -849,6 +882,7 @@ onMounted(async () => {
               :aria-selected="activeView === 'chat' && !splitActive"
               :class="{ 'is-active': activeView === 'chat' && !splitActive }"
               @click="activeView = 'chat'; splitOpen = false"
+              @keydown="onViewTabKeydown"
             >
               <AppIcon name="chat" :size="15" />
               <span>对话</span>
@@ -861,6 +895,7 @@ onMounted(async () => {
               :aria-selected="activeView === 'graph'"
               :class="{ 'is-active': activeView === 'graph' }"
               @click="activeView = 'graph'"
+              @keydown="onViewTabKeydown"
             >
               <AppIcon name="graph" :size="15" />
               <span>证据轨迹</span>

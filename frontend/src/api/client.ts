@@ -106,14 +106,16 @@ export async function getRun(runId: string): Promise<RunDetail> {
 }
 
 export async function getEvidence(runId: string): Promise<EvidenceGraph> {
-  const res = await fetch(`/v1/runs/${runId}/evidence`)
-  if (!res.ok) throw new Error(`evidence ${res.status}`)
+  const path = `/v1/runs/${encodeURIComponent(runId)}/evidence`
+  const res = await fetch(path)
+  if (!res.ok) throw await apiError(res, path)
   return res.json()
 }
 
 export async function getEvents(runId: string): Promise<{ events: TraceEvent[] }> {
-  const res = await fetch(`/v1/runs/${runId}/events`)
-  if (!res.ok) throw new Error(`events ${res.status}`)
+  const path = `/v1/runs/${encodeURIComponent(runId)}/events`
+  const res = await fetch(path)
+  if (!res.ok) throw await apiError(res, path)
   return res.json()
 }
 
@@ -292,12 +294,18 @@ export async function streamChat(
   let final: FinalResult | null = null
 
   const processChunk = (chunk: string) => {
-    let data: string | null = null
-    for (const line of chunk.split('\n')) {
-      if (line.startsWith('data:')) data = line.slice(5).trim()
+    const dataLines: string[] = []
+    for (const rawLine of chunk.split(/\r?\n/)) {
+      if (rawLine.startsWith('data:')) dataLines.push(rawLine.slice(5).trimStart())
     }
+    const data = dataLines.join('\n').trim()
     if (!data) return
-    const ev: TraceEvent = JSON.parse(data)
+    let ev: TraceEvent
+    try {
+      ev = JSON.parse(data)
+    } catch {
+      return
+    }
     onEvent(ev)
     if (
       ev.event_type === 'answer.completed' ||
@@ -313,7 +321,7 @@ export async function streamChat(
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      buffer += decoder.decode(value, { stream: true })
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
       let idx: number
       while ((idx = buffer.indexOf('\n\n')) >= 0) {
         const raw = buffer.slice(0, idx)
@@ -321,6 +329,7 @@ export async function streamChat(
         if (raw.trim()) processChunk(raw)
       }
     }
+    buffer += decoder.decode().replace(/\r\n/g, '\n')
     if (buffer.trim()) processChunk(buffer)
   } catch (e) {
     // 用户点了「停止」→ 这次中断是**主动**的，不是服务端失败：换成可识别的错误，

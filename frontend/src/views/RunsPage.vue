@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import SideNav from '../components/SideNav.vue'
 import AppIcon from '../components/ui/AppIcon.vue'
@@ -11,6 +11,7 @@ import { displayRowsFor, OFF_PAGE_NOTE } from '../components/runs/offPageSelecti
 import { runStatusText, runStatusTone } from '../components/runs/runStatus'
 import { contextFact, elapsedFact, snapshotFact, verificationFact } from '../components/chat/answerFacts'
 import { citationOcrState } from '../components/chat/citationHonesty'
+import { copyPlainText } from '../components/chat/clipboard'
 
 /**
  * 运行记录（历史问答）。
@@ -256,13 +257,53 @@ function openFromQuery(): void {
   void open(value.trim())
 }
 
+const sqlCopyState = ref<{ ok: boolean; text: string } | null>(null)
+let sqlCopyTimer: number | null = null
+
+function clearSqlCopy(): void {
+  if (sqlCopyTimer !== null) {
+    window.clearTimeout(sqlCopyTimer)
+    sqlCopyTimer = null
+  }
+  sqlCopyState.value = null
+}
+
+async function copyDetailSql(): Promise<void> {
+  const sql = detailSql.value?.sql ?? ''
+  if (!sql) return
+  clearSqlCopy()
+  const outcome = await copyPlainText(sql)
+  sqlCopyState.value = outcome
+  if (outcome.ok) {
+    sqlCopyTimer = window.setTimeout(() => {
+      sqlCopyTimer = null
+      sqlCopyState.value = null
+    }, 2000)
+  }
+}
+
+function onRunsKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !selectedId.value) return
+  const target = event.target as HTMLElement | null
+  if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
+  event.preventDefault()
+  void open(selectedId.value)
+}
+
 onMounted(() => {
   void load(0)
   openFromQuery()
+  window.addEventListener('keydown', onRunsKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onRunsKeydown)
+  clearSqlCopy()
 })
 
 // 已经在本页时再次点深链（同一路由只变 query）也要生效。
 watch(() => route.query.run, () => openFromQuery())
+watch(selectedId, clearSqlCopy)
 </script>
 
 <template>
@@ -380,12 +421,23 @@ watch(() => route.query.run, () => openFromQuery())
                   </button>
                 </div>
                 <div v-if="detailSql" class="d-block">
-                  <div class="d-key">
-                    查询
-                    <span class="d-sub">
-                      {{ detailSql.row_count }} 行
-                      <template v-if="detailSql.source_id"> · {{ detailSql.source_id }}</template>
+                  <div class="d-key d-key-bar">
+                    <span>
+                      查询
+                      <span class="d-sub">
+                        {{ detailSql.row_count }} 行
+                        <template v-if="detailSql.source_id"> · {{ detailSql.source_id }}</template>
+                      </span>
                     </span>
+                    <button
+                      type="button"
+                      class="d-copy-btn"
+                      :class="{ 'is-ok': sqlCopyState?.ok, 'is-bad': sqlCopyState && !sqlCopyState.ok }"
+                      @click="copyDetailSql"
+                    >
+                      <AppIcon :name="sqlCopyState?.ok ? 'check' : 'copy'" :size="14" />
+                      <span>{{ sqlCopyState?.text || '复制 SQL' }}</span>
+                    </button>
                   </div>
                   <pre class="d-sql" data-testid="run-sql">{{ detailSql.sql }}</pre>
                 </div>
@@ -746,6 +798,41 @@ watch(() => route.query.run, () => openFromQuery())
 .d-block .d-key {
   width: auto;
   margin-bottom: 7px;
+}
+.d-key-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.d-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-body);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.d-copy-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.d-copy-btn.is-ok {
+  border-color: rgba(21, 128, 61, 0.35);
+  color: var(--color-ok);
+  background: var(--color-ok-soft);
+}
+.d-copy-btn.is-bad {
+  border-color: rgba(190, 18, 60, 0.35);
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
 }
 .d-answer {
   margin: 0;
