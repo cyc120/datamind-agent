@@ -370,7 +370,7 @@ onBeforeUnmount(() => {
                 type="button"
                 @click="router.push({ path: '/app', query: { panel: 'wiki' } })"
               >
-                <span>浏览知识图谱</span>
+                <span>浏览知识库</span>
               </button>
             </div>
           </div>
@@ -386,7 +386,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="foot-links">
           <RouterLink to="/app">问数工作台</RouterLink>
-          <RouterLink :to="{ path: '/app', query: { panel: 'wiki' } }">知识图谱</RouterLink>
+          <RouterLink :to="{ path: '/app', query: { panel: 'wiki' } }">知识库</RouterLink>
           <RouterLink to="/files">文件中心</RouterLink>
           <RouterLink to="/governance">数据治理</RouterLink>
           <RouterLink to="/runs">运行记录</RouterLink>

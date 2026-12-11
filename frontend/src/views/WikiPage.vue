@@ -1,335 +1,170 @@
 <script setup lang="ts">
-import { provideWikiRequests } from '../components/wiki/wikiRequests'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import type { WikiEntry, WikiGraphNode, WikiGraphRelation } from '../api/types'
+import type { WikiEntry } from '../api/types'
+import AppIcon from '../components/ui/AppIcon.vue'
 import WikiDirectory from '../components/wiki/WikiDirectory.vue'
-import WikiPreview from '../components/wiki/WikiPreview.vue'
-import WikiForceGraph from '../components/wiki/WikiForceGraph.vue'
 import WikiIcon from '../components/wiki/WikiIcon.vue'
-import { DEFAULT_FILTERS, type WikiFilterState, type WikiLayer } from '../components/wiki/forceLayout'
+import WikiOverview from '../components/wiki/WikiOverview.vue'
+import { provideWikiRequests } from '../components/wiki/wikiRequests'
 import { defineResilientAsyncComponent } from '../utils/asyncChunk'
 
 const identityEpoch = provideWikiRequests()
 
 const WikiEntryPage = defineResilientAsyncComponent(() => import('./WikiEntryPage.vue'), {
-  label: '词条草稿',
+  label: '词条正文',
   backTo: '/app',
 })
+
 const route = useRoute()
 const router = useRouter()
 
-const layers = {
-  entries: { label: '词条', icon: 'kind-entry' },
-  evidence: { label: '证据', icon: 'kind-evidence' },
-  runs: { label: '运行', icon: 'kind-run' },
-} as const
-
-type Selection =
-  | { kind: 'node'; id: string; entryId?: string }
-  | { kind: 'relation'; id: string }
-
-type Viewport = { x: number; y: number; k: number }
-type ReaderSnapshot = {
-  entry: string
-  neighborhood: string
-  viewport?: Viewport
-}
+const emit = defineEmits<{
+  'ask-about': [prompt: string]
+}>()
 
 const scalar = (value: unknown) => (typeof value === 'string' ? value : '')
-const routeLayer = (): WikiLayer => {
-  const layer = route.query.layer
-  return layer === 'evidence' || layer === 'runs' ? layer : 'entries'
-}
 
 const workspace = ref<HTMLElement | null>(null)
 const search = ref<HTMLInputElement | null>(null)
 const directoryButton = ref<HTMLButtonElement | null>(null)
 const directory = ref<InstanceType<typeof WikiDirectory> | null>(null)
-const graph = ref<InstanceType<typeof WikiForceGraph> | null>(null)
-const preview = ref<HTMLElement | null>(null)
 
 const width = ref(1040)
 const query = ref(scalar(route.query.wikiQ))
-const directoryOpen = ref(query.value.length > 0)
+const selectedEntryId = ref(scalar(route.query.select))
+const fixedRevision = computed(() => scalar(route.query.revision))
 const desktopDirectoryOpen = ref(true)
-const previewOpen = ref(false)
-const expanded = ref(false)
-const selection = ref<Selection | null>(null)
-const neighborhood = ref('')
-const filters = ref<WikiFilterState>({ ...DEFAULT_FILTERS, layer: routeLayer() })
-const loadedIds = ref<Set<string> | null>(null)
-const readingId = computed(() => route.query.read === '1' ? scalar(route.query.select) : '')
+const mobileDirectoryOpen = ref(false)
+const overviewReloadKey = ref(0)
+const trail = ref<Array<{ id: string; title: string }>>([])
+
 const isDesktop = computed(() => width.value >= 1040)
-const isMobile = computed(() => width.value < 660)
+const showDirectory = computed(() => (isDesktop.value ? desktopDirectoryOpen.value : mobileDirectoryOpen.value))
 
-const selectedNodeId = computed(() => selection.value?.kind === 'node' ? selection.value.id : null)
-const selectedEntryId = computed(() => selection.value?.kind === 'node' ? selection.value.entryId ?? null : null)
-const selectedRelationId = computed(() => selection.value?.kind === 'relation' ? selection.value.id : null)
-const selectedNode = computed(() => selectedNodeId.value ? graph.value?.getNode(selectedNodeId.value) : undefined)
-const selectedRelation = computed(() => selectedRelationId.value ? graph.value?.getRelation(selectedRelationId.value) : undefined)
-const selectedRelations = computed(() => selectedNodeId.value ? graph.value?.getRelations(selectedNodeId.value) ?? [] : [])
-const counts = computed(() => graph.value?.getLoadedInfo())
-const hasDetail = computed(() => !!(selectedEntryId.value || selectedNode.value || selectedRelation.value))
-const showDetail = computed(() => previewOpen.value && hasDetail.value)
-const showDirectory = computed(() => isDesktop.value ? desktopDirectoryOpen.value : directoryOpen.value && !showDetail.value)
-
-watch(identityEpoch, () => {
-  selection.value = null
-  loadedIds.value = null
-  previewOpen.value = false
-  neighborhood.value = ''
-  query.value = ''
-  void router.replace({ name: 'app', query: { panel: 'wiki' } })
-})
-
-watch([selectedNodeId, selectedRelationId], () => preview.value?.scrollTo(0, 0), { flush: 'post' })
-
-let locateOnLoad = false
-let centerOnLoad = false
-let pendingViewport: Viewport | undefined
-let readerViewport: Viewport | undefined
-let readerFromGraph = false
-let readerOrigin: HTMLElement | SVGElement | null = null
-let detailOrigin: HTMLElement | SVGElement | null = null
-let directoryOrigin = false
-let directoryEntry: string | null = null
 let observer: ResizeObserver | undefined
 
-function graphQuery() {
+function buildQuery(overrides: Partial<{ select: string; revision: string; wikiQ: string }> = {}) {
+  const select = overrides.select !== undefined ? overrides.select : selectedEntryId.value
+  const revision = overrides.revision !== undefined ? overrides.revision : fixedRevision.value
+  const wikiQ = overrides.wikiQ !== undefined ? overrides.wikiQ : query.value
   return {
     panel: 'wiki',
     session: route.query.session,
-    select: selectedEntryId.value || undefined,
-    wikiQ: query.value || undefined,
-    layer: filters.value.layer === 'entries' ? undefined : filters.value.layer,
+    select: select || undefined,
+    revision: select && revision ? revision : undefined,
+    wikiQ: wikiQ || undefined,
   }
 }
 
-const graphHref = computed(() => router.resolve({ name: 'app', query: graphQuery() }).href)
+const overviewHref = computed(() =>
+  router.resolve({ name: 'app', query: buildQuery({ select: '', revision: '' }) }).href,
+)
 
-function sync() {
-  if (route.query.panel === 'wiki' && !readingId.value) {
-    void router.replace({ name: 'app', query: graphQuery() })
+function pushTrail(id: string, title?: string) {
+  if (!id) {
+    trail.value = []
+    return
+  }
+  const label = title?.trim() || id
+  const idx = trail.value.findIndex((item) => item.id === id)
+  if (idx >= 0) {
+    trail.value = trail.value.slice(0, idx + 1).map((item, i) =>
+      i === idx && title?.trim() ? { ...item, title: title.trim() } : item,
+    )
+  } else {
+    trail.value = [...trail.value.slice(-5), { id, title: label }]
   }
 }
 
-function selectFromUrl(id: string) {
-  selection.value = id ? { kind: 'node', id, entryId: id } : null
-  previewOpen.value = !!id
-  locateOnLoad = !!id
-  centerOnLoad = !!id
-  if (id && loadedIds.value) graphLoaded([...loadedIds.value])
+if (selectedEntryId.value) {
+  pushTrail(selectedEntryId.value)
 }
 
-selectFromUrl(scalar(route.query.select))
-const savedReaderView = window.history.state?.wikiViewport as ReaderSnapshot | undefined
-if (readingId.value && savedReaderView?.entry === readingId.value) {
-  neighborhood.value = savedReaderView.neighborhood || ''
-  pendingViewport = readerViewport = savedReaderView.viewport
-  centerOnLoad = !readerViewport
-}
-
-watch(() => route.fullPath, () => {
-  if (route.query.panel !== 'wiki' || (readingId.value && readerFromGraph)) return
-  const nextQuery = scalar(route.query.wikiQ)
-  if (query.value !== nextQuery) {
-    query.value = nextQuery
-    if (nextQuery) openDirectory()
-  }
-  if (filters.value.layer !== routeLayer()) setFilters({ ...filters.value, layer: routeLayer() }, false)
-  const id = scalar(route.query.select)
-  if (readingId.value || id !== (selectedEntryId.value ?? '')) selectFromUrl(id)
+watch(identityEpoch, () => {
+  selectedEntryId.value = ''
+  trail.value = []
+  query.value = ''
+  overviewReloadKey.value += 1
+  void router.replace({ name: 'app', query: { panel: 'wiki' } })
 })
 
-function setFilters(next: WikiFilterState, updateUrl = true) {
-  if (next.layer !== filters.value.layer) {
-    loadedIds.value = null
-    pendingViewport = undefined
-    centerOnLoad = false
-    locateOnLoad = false
-  }
-  filters.value = next
-  if (updateUrl) sync()
-}
-
-function openDirectory() {
-  desktopDirectoryOpen.value = true
-  directoryOpen.value = true
-}
+watch(
+  () => route.fullPath,
+  () => {
+    if (route.query.panel !== 'wiki') return
+    const nextQ = scalar(route.query.wikiQ)
+    if (query.value !== nextQ) query.value = nextQ
+    const nextSelect = scalar(route.query.select)
+    if (selectedEntryId.value !== nextSelect) {
+      selectedEntryId.value = nextSelect
+      if (nextSelect) pushTrail(nextSelect)
+      else trail.value = []
+    }
+  },
+)
 
 function toggleDirectory() {
-  if (showDirectory.value) {
-    if (isDesktop.value) desktopDirectoryOpen.value = false
-    directoryOpen.value = false
-  } else {
-    if (!isDesktop.value) previewOpen.value = false
-    openDirectory()
-  }
-}
-
-function showGraph() {
-  directoryOpen.value = false
-  previewOpen.value = false
-  void nextTick(() => graph.value?.focusNode(selectedNodeId.value))
+  if (isDesktop.value) desktopDirectoryOpen.value = !desktopDirectoryOpen.value
+  else mobileDirectoryOpen.value = !mobileDirectoryOpen.value
 }
 
 function find(value: string) {
   query.value = value
-  openDirectory()
-  if (!isDesktop.value) previewOpen.value = false
-  if (readingId.value) {
-    void router.replace({ name: 'app', query: graphQuery() })
-  } else {
-    sync()
+  if (value && !isDesktop.value) mobileDirectoryOpen.value = true
+  void router.replace({ name: 'app', query: buildQuery({ wikiQ: value }) })
+}
+
+function pickEntry(entry: WikiEntry) {
+  selectedEntryId.value = entry.entry_id
+  pushTrail(entry.entry_id, entry.title)
+  if (!isDesktop.value) mobileDirectoryOpen.value = false
+  void router.push({ name: 'app', query: buildQuery({ select: entry.entry_id, revision: '' }) })
+}
+
+function openEntryById(id: string, revision = '') {
+  if (!id) return
+  selectedEntryId.value = id
+  pushTrail(id)
+  if (!isDesktop.value) mobileDirectoryOpen.value = false
+  void router.push({ name: 'app', query: buildQuery({ select: id, revision }) })
+}
+
+function openOverview() {
+  selectedEntryId.value = ''
+  trail.value = []
+  void router.push({ name: 'app', query: buildQuery({ select: '', revision: '' }) })
+}
+
+function changeVersion(revision: string) {
+  void router.replace({ name: 'app', query: buildQuery({ revision }) })
+}
+
+function updateTrailTitle(payload: { id: string; title: string }) {
+  if (!payload.id || !payload.title) return
+  if (trail.value.some((item) => item.id === payload.id)) {
+    trail.value = trail.value.map((item) =>
+      item.id === payload.id ? { ...item, title: payload.title } : item,
+    )
+  } else if (selectedEntryId.value === payload.id) {
+    pushTrail(payload.id, payload.title)
   }
 }
 
-function activeControl() {
-  const element = document.activeElement
-  return element instanceof HTMLElement || element instanceof SVGElement ? element : null
+function onEntryMutated() {
+  overviewReloadKey.value += 1
+  directory.value?.refresh()
 }
 
-function openPreview(fromDirectory = false, entryId: string | null = null) {
-  if (!showDetail.value || fromDirectory) {
-    detailOrigin = activeControl()
-    directoryOrigin = fromDirectory
-    directoryEntry = entryId
-    expanded.value = false
-  }
-  previewOpen.value = true
-  if (!isDesktop.value) {
-    void nextTick(() => preview.value?.querySelector<HTMLButtonElement>('.close-preview')?.focus({ preventScroll: true }))
-  }
-}
-
-function ensureVisible(center = false) {
-  void nextTick(() => {
-    if (readingId.value || !showDetail.value || !selectedNodeId.value || expanded.value) return
-    const bottomInset = isMobile.value ? preview.value?.clientHeight ?? 0 : 0
-    if (center) graph.value?.centerSelected()
-    graph.value?.ensureSelectedVisible(0, bottomInset)
-  })
-}
-
-function enterNeighborhood(id: string) {
-  neighborhood.value = id
-  loadedIds.value = null
-  centerOnLoad = true
-}
-
-function pickResult(entry: WikiEntry) {
-  openPreview(true, entry.entry_id)
-  selection.value = { kind: 'node', id: entry.entry_id, entryId: entry.entry_id }
-  if (filters.value.layer !== 'entries') {
-    setFilters({ ...filters.value, layer: 'entries' }, false)
-  }
-  locateOnLoad = true
-  centerOnLoad = true
-  if (loadedIds.value) graphLoaded([...loadedIds.value])
-  sync()
-}
-
-function pickNode(node: WikiGraphNode) {
-  openPreview()
-  locateOnLoad = false
-  centerOnLoad = false
-  selection.value = { kind: 'node', id: node.node_id, entryId: node.entry?.entry_id }
-  sync()
-  ensureVisible()
-}
-
-function pickRelation(relation: WikiGraphRelation) {
-  openPreview()
-  locateOnLoad = false
-  centerOnLoad = false
-  selection.value = { kind: 'relation', id: relation.relation_id }
-  sync()
-}
-
-function getNode(id: string) {
-  return graph.value?.getNode(id)
-}
-
-function pickEndpoint(id: string) {
-  const node = getNode(id)
-  if (node) pickNode(node)
-}
-
-function graphLoaded(ids: string[]) {
-  loadedIds.value = new Set(ids)
-  if (pendingViewport) {
-    graph.value?.restoreViewport(pendingViewport)
-    pendingViewport = undefined
-  }
-  const current = selection.value
-  if (!current) return
-  if (current.kind === 'relation') {
-    if (!graph.value?.getRelation(current.id)) clearSelection()
-    return
-  }
-  if (!loadedIds.value.has(current.id)) {
-    if (locateOnLoad && current.entryId) {
-      if (filters.value.layer === 'entries' && neighborhood.value !== current.entryId) enterNeighborhood(current.entryId)
-    } else if (!(current.entryId && neighborhood.value === current.entryId)) {
-      clearSelection()
-    }
-    return
-  }
-  locateOnLoad = false
-  ensureVisible(centerOnLoad)
-  centerOnLoad = false
-}
-
-function range() {
-  neighborhood.value = ''
-  loadedIds.value = null
-  locateOnLoad = false
-  centerOnLoad = false
-  void nextTick(() => graph.value?.focusNode())
-}
-
-function clearSelection() {
-  previewOpen.value = false
-  selection.value = null
-  sync()
-}
-
-function closePreview() {
-  previewOpen.value = false
-  expanded.value = false
-  if (directoryOrigin) openDirectory()
-  else if (!isDesktop.value) directoryOpen.value = false
-  void nextTick(() => {
-    if (directoryOrigin && directory.value?.focusResult(directoryEntry)) return
-    if (detailOrigin?.isConnected && detailOrigin !== document.body && detailOrigin.getClientRects().length) {
-      detailOrigin.focus({ preventScroll: true })
-    } else {
-      graph.value?.focusNode(selectedNodeId.value)
-    }
-  })
-}
-
-function dismissGraph() {
-  if (showDetail.value) closePreview()
-  else if (showDirectory.value && !isDesktop.value) {
-    directoryOpen.value = false
-    directoryButton.value?.focus()
-  } else clearSelection()
+function askInChat(prompt: string) {
+  emit('ask-about', prompt)
 }
 
 function onEscape(event: KeyboardEvent) {
-  if (event.defaultPrevented || readingId.value) return
-  if (graph.value?.closeToolPanel()) {
+  if (event.defaultPrevented) return
+  if (!isDesktop.value && mobileDirectoryOpen.value) {
     event.preventDefault()
-    return
-  }
-  if (showDetail.value) {
-    event.preventDefault()
-    closePreview()
-  } else if (!isDesktop.value && showDirectory.value) {
-    event.preventDefault()
-    directoryOpen.value = false
+    mobileDirectoryOpen.value = false
     directoryButton.value?.focus()
   }
 }
@@ -341,60 +176,11 @@ function searchShortcut(event: KeyboardEvent) {
   search.value?.focus()
 }
 
-function open(id: string, revision = '') {
-  if (!readingId.value) {
-    readerFromGraph = true
-    const node = getNode(id)
-    if (node && id !== selectedEntryId.value) pickNode(node)
-    readerViewport = graph.value?.getViewport()
-    readerOrigin = activeControl()
-  }
-  const target = {
-    name: 'app',
-    query: { ...graphQuery(), select: id, read: '1', revision: revision || undefined },
-  }
-  if (readingId.value) void router.replace(target)
-  else {
-    const wikiViewport: ReaderSnapshot = { entry: id, neighborhood: neighborhood.value, viewport: readerViewport }
-    // Commit the graph URL before pushing the reader so browser Back restores the selection.
-    void router.replace({ name: 'app', query: graphQuery() })
-      .then(() => router.push({ ...target, state: { wikiViewport } }))
-  }
-}
-
-function closeReader() {
-  const target = { name: 'app', query: graphQuery() }
-  if (window.history.state?.back === router.resolve(target).fullPath) router.back()
-  else void router.replace(target)
-}
-
-function changeVersion(revision: string) {
-  void router.replace({ query: { ...route.query, revision: revision || undefined } })
-}
-
-watch(readingId, async (id, previous) => {
-  if (id || !previous || route.query.panel !== 'wiki') return
-  readerFromGraph = false
-  const viewport = readerViewport
-  readerViewport = undefined
-  await nextTick()
-  if (viewport) graph.value?.restoreViewport(viewport)
-  else ensureVisible(true)
-  if (document.activeElement === search.value) return
-  if (readerOrigin?.isConnected && readerOrigin !== document.body && readerOrigin.getClientRects().length) {
-    readerOrigin.focus({ preventScroll: true })
-  }
-  else if (showDetail.value) preview.value?.querySelector<HTMLButtonElement>('.close-preview')?.focus({ preventScroll: true })
-  else graph.value?.focusNode(selectedNodeId.value)
-  readerOrigin = null
-})
-
 onMounted(() => {
   if (!workspace.value) return
   width.value = workspace.value.clientWidth
   observer = new ResizeObserver(([entry]) => {
     width.value = entry.contentRect.width
-    ensureVisible()
   })
   observer.observe(workspace.value)
 })
@@ -408,34 +194,44 @@ onBeforeUnmount(() => observer?.disconnect())
         <RouterLink class="wiki-back" :to="{ path: '/app', query: { session: route.query.session } }">
           ← 工作台
         </RouterLink>
-        <h1>知识图谱</h1>
-        <nav v-if="!readingId" class="pane-nav" aria-label="工作区视图">
-          <button
-            ref="directoryButton"
-            type="button"
-            :aria-expanded="showDirectory"
-            aria-controls="wiki-directory"
-            @click="toggleDirectory"
-          ><WikiIcon name="pane-directory" />目录</button>
-          <button
-            type="button"
-            :aria-pressed="!showDetail && (!showDirectory || isDesktop)"
-            @click="showGraph"
-          ><WikiIcon name="pane-graph" />关系图</button>
-          <button
-            v-if="hasDetail"
-            type="button"
-            :aria-expanded="showDetail"
-            aria-controls="wiki-preview"
-            @click="showDetail ? closePreview() : (openPreview(), ensureVisible())"
-          ><WikiIcon name="pane-preview" />预览</button>
+        <div class="wiki-brand">
+          <span class="wiki-brand-ico" aria-hidden="true"><AppIcon name="wiki" :size="16" /></span>
+          <h1>知识库</h1>
+        </div>
+
+        <button
+          ref="directoryButton"
+          type="button"
+          class="dir-toggle"
+          :aria-expanded="showDirectory"
+          aria-controls="wiki-directory"
+          @click="toggleDirectory"
+        ><WikiIcon name="pane-directory" :size="16" />目录</button>
+
+        <nav v-if="selectedEntryId" class="wiki-trail" aria-label="浏览路径" data-testid="wiki-breadcrumb">
+          <ol>
+            <li>
+              <button type="button" class="trail-btn" @click="openOverview">知识库概览</button>
+            </li>
+            <li v-for="(item, idx) in trail" :key="item.id">
+              <span class="trail-sep" aria-hidden="true">/</span>
+              <button
+                v-if="idx < trail.length - 1"
+                type="button"
+                class="trail-btn"
+                @click="openEntryById(item.id)"
+              >{{ item.title }}</button>
+              <span v-else class="trail-cur">{{ item.title }}</span>
+            </li>
+          </ol>
         </nav>
+
         <label class="wiki-search">
           <WikiIcon name="search" :size="16" />
           <input
             ref="search"
             type="search"
-            placeholder="搜索词条"
+            placeholder="搜索词条（/）"
             aria-label="搜索词条"
             :value="query"
             @input="find(($event.target as HTMLInputElement).value)"
@@ -443,68 +239,39 @@ onBeforeUnmount(() => observer?.disconnect())
         </label>
       </header>
 
-      <div class="wiki-panes" :class="{ 'has-directory': showDirectory, 'has-detail': showDetail, 'is-reading': readingId }">
-        <aside id="wiki-directory" v-show="showDirectory" class="wiki-directory" :inert="!!readingId">
-          <WikiDirectory ref="directory" :query="query" :selected="selectedEntryId" @pick="pickResult" @clear="find('')" />
-        </aside>
-
-        <section class="wiki-canvas" :inert="!!readingId || (isMobile && showDirectory)" aria-label="关系图">
-          <header class="canvas-header">
-            <nav class="layers" aria-label="关系图层">
-              <button
-                v-for="(layer, key) in layers"
-                :key="key"
-                type="button"
-                :aria-pressed="filters.layer === key"
-                @click="setFilters({ ...filters, layer: key })"
-              ><WikiIcon :name="layer.icon" :size="14" />{{ layer.label }}</button>
-            </nav>
-            <button v-if="neighborhood" class="range-return" type="button" @click="range">返回范围图</button>
-            <span v-if="counts" class="graph-counts">
-              {{ neighborhood ? '词条邻域' : '当前授权范围图' }} · 已加载 {{ counts.nodes }} 个节点 · {{ counts.relations }} 条关系
-            </span>
-          </header>
-          <WikiForceGraph
-            ref="graph"
-            height="100%"
-            :neighborhood="neighborhood"
-            :selected-entry-id="selectedNodeId"
-            :active-relation="selectedRelationId"
-            :filters="filters"
-            @update:filters="setFilters"
-            @loaded="graphLoaded"
-            @pick-node="pickNode"
-            @pick-relation="pickRelation"
-            @focus-search="search?.focus()"
-            @dismiss="dismissGraph"
-            @open-entry="open"
+      <div class="wiki-panes" :class="{ 'has-directory': showDirectory }">
+        <aside id="wiki-directory" v-show="showDirectory" class="wiki-directory">
+          <WikiDirectory
+            ref="directory"
+            :query="query"
+            :selected="selectedEntryId || null"
+            @pick="pickEntry"
+            @clear="find('')"
           />
-        </section>
-
-        <aside v-if="hasDetail" id="wiki-preview" ref="preview" v-show="showDetail"
-          class="wiki-preview" :class="{ expanded }" :inert="!!readingId">
-          <WikiPreview
-            :id="selectedEntryId"
-            :node="selectedNode"
-            :relation="selectedRelation"
-            :relations="selectedRelations"
-            :node-at="getNode"
-            @open="open"
-            @close="closePreview"
-            @pick-node="pickEndpoint"
-            @pick-relation="pickRelation"
-          >
-            <template #controls>
-              <button v-if="isMobile" class="expand-preview" type="button" :aria-expanded="expanded"
-                @click="expanded = !expanded; ensureVisible()"
-              >{{ expanded ? '缩小预览' : '展开预览' }}</button>
-            </template>
-          </WikiPreview>
         </aside>
 
-        <section v-if="readingId" class="wiki-reader" aria-label="词条全文">
-          <WikiEntryPage :id="readingId" :fixed-revision="scalar(route.query.revision)" :graph-href="graphHref"
-            @back="closeReader" @read="open" @version="changeVersion" />
+        <section class="wiki-stage" aria-label="知识库内容区">
+          <WikiEntryPage
+            v-if="selectedEntryId"
+            :id="selectedEntryId"
+            :fixed-revision="fixedRevision"
+            :graph-href="overviewHref"
+            embedded
+            @back="openOverview"
+            @read="openEntryById"
+            @version="changeVersion"
+            @mutated="onEntryMutated"
+            @ask-about="askInChat"
+            @title-loaded="updateTrailTitle"
+          />
+          <WikiOverview
+            v-else
+            :query="query"
+            :reload-key="overviewReloadKey"
+            @select-entry="pickEntry"
+            @ask-about="askInChat"
+            @clear-search="find('')"
+          />
         </section>
       </div>
     </main>
@@ -528,46 +295,129 @@ onBeforeUnmount(() => observer?.disconnect())
   display: flex;
   flex-direction: column;
 }
-.wiki-top,
-.pane-nav,
-.canvas-header,
-.layers {
+.wiki-top {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-}
-.wiki-top {
   gap: 8px 14px;
   flex-wrap: wrap;
   min-height: var(--topbar-h);
   padding: 8px var(--page-pad-x);
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--color-line);
+}
+.wiki-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wiki-brand-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--color-info-soft);
+  color: var(--color-info);
+  flex-shrink: 0;
 }
 .wiki-top h1 {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 650;
   letter-spacing: -0.01em;
-  line-height: 1.25;
 }
-.wiki-back,
-.range-return {
-  color: var(--color-muted);
+.wiki-back {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
+  color: var(--color-body);
   text-decoration: none;
   white-space: nowrap;
   font-size: 13.5px;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
-.wiki-back:hover,
-.range-return:hover {
+.wiki-back:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-panel);
   color: var(--color-accent);
+}
+.dir-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 11px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
+  color: var(--color-body);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.dir-toggle[aria-expanded='true'] {
+  background: var(--color-surface-subtle);
+  border-color: var(--color-line-strong);
+  color: var(--color-text);
+  font-weight: 600;
+}
+.wiki-trail ol {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.wiki-trail li {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.trail-btn {
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trail-btn:hover {
+  background: var(--color-surface-subtle);
+  color: var(--color-accent);
+}
+.trail-sep {
+  color: var(--color-muted);
+  font-size: 13.5px;
+}
+.trail-cur {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .wiki-search {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: clamp(160px, 27cqi, 330px);
+  width: clamp(160px, 26cqi, 320px);
   min-width: 0;
   min-height: 36px;
   margin-left: auto;
@@ -577,7 +427,6 @@ onBeforeUnmount(() => observer?.disconnect())
   background: var(--color-panel);
   color: var(--color-muted);
   box-shadow: var(--shadow-xs);
-  transition: border-color 0.15s, box-shadow 0.15s;
 }
 .wiki-search input {
   width: 100%;
@@ -590,48 +439,8 @@ onBeforeUnmount(() => observer?.disconnect())
   color: var(--color-text);
 }
 .wiki-search:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px var(--color-accent-soft);
-}
-.pane-nav {
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--color-line);
-  border-radius: 10px;
-  background: var(--color-surface-subtle);
-}
-.pane-nav button,
-.layers button,
-.range-return,
-.expand-preview {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 3px 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--color-body);
-  font: inherit;
-  font-size: 13.5px;
-  cursor: pointer;
-  transition: color 0.15s, background 0.15s, border-color 0.15s, box-shadow 0.15s;
-}
-.pane-nav button:hover,
-.layers button:hover,
-.expand-preview:hover {
-  color: var(--color-text);
-  background: rgba(15, 23, 42, 0.05);
-}
-.pane-nav [aria-pressed='true'],
-.pane-nav [aria-expanded='true'],
-.layers [aria-pressed='true'] {
-  border-color: var(--color-line);
-  color: var(--color-accent);
-  background: var(--color-panel);
-  font-weight: 600;
-  box-shadow: var(--shadow-xs);
+  border-color: var(--color-line-strong);
+  box-shadow: var(--shadow-card);
 }
 .wiki-panes {
   position: relative;
@@ -646,114 +455,35 @@ onBeforeUnmount(() => observer?.disconnect())
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  background: var(--color-surface-subtle);
+  background: var(--color-ink);
 }
-.wiki-preview {
+.wiki-stage {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  overscroll-behavior: contain;
-  background: var(--color-panel);
-  box-shadow: -4px 0 16px rgba(15, 23, 42, 0.04);
-}
-.wiki-canvas {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--color-panel);
-}
-.canvas-header {
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 7px 14px;
   background: var(--color-surface-subtle);
-  border-bottom: 1px solid var(--color-line);
-}
-.layers {
-  gap: 4px;
-}
-.graph-counts {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 13px;
-  color: var(--color-body);
-  padding: 2px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--color-line);
-  background: var(--color-panel);
-  white-space: nowrap;
-}
-.wiki-canvas :deep(.wg-shell) {
-  flex: 1;
-  min-height: 0;
-}
-.wiki-reader {
-  position: absolute;
-  z-index: 8;
-  inset: 0;
-  min-width: 0;
-  min-height: 0;
-  background: var(--color-panel);
-}
-.is-reading > :is(.wiki-canvas, .wiki-preview, .wiki-directory) {
-  visibility: hidden;
 }
 @container wiki (min-width: 1040px) {
   .wiki-panes.has-directory {
-    grid-template-columns: clamp(220px, 20cqi, 272px) minmax(0, 1fr);
+    grid-template-columns: clamp(256px, 23cqi, 310px) minmax(0, 1fr);
   }
-  .wiki-panes.has-detail {
-    grid-template-columns: minmax(0, 1fr) clamp(320px, 27cqi, 400px);
-  }
-  .wiki-panes.has-directory.has-detail {
-    grid-template-columns: clamp(220px, 20cqi, 272px) minmax(0, 1fr) clamp(320px, 27cqi, 400px);
-  }
-  .wiki-directory { border-right: 1px solid var(--color-line); }
-  .wiki-preview { border-left: 1px solid var(--color-line); }
-}
-@container wiki (min-width: 660px) and (max-width: 1039.99px) {
-  .wiki-panes:is(.has-directory, .has-detail) {
-    grid-template-columns: minmax(0, 1fr) clamp(300px, 42cqi, 400px);
-  }
-  .wiki-canvas { grid-column: 1; grid-row: 1; }
-  .wiki-directory,
-  .wiki-preview {
-    grid-column: 2;
-    grid-row: 1;
-    border-left: 1px solid var(--color-line);
+  .wiki-directory {
+    border-right: 1px solid var(--color-line-strong);
   }
 }
-@container wiki (max-width: 659.99px) {
-  .wiki-top { gap: 8px; }
-  .wiki-top h1 { font-size: 14px; white-space: nowrap; }
-  .wiki-search { width: clamp(96px, 34cqi, 200px); padding: 0 8px; }
-  .pane-nav { padding-inline: 8px; }
-  .pane-nav button,
-  .layers button { min-height: 40px; }
-  .canvas-header { gap: 4px 8px; padding: 6px 8px; }
-  .graph-counts { font-size: 11px; }
-  .wiki-directory,
-  .wiki-preview {
+@container wiki (max-width: 1039.99px) {
+  .wiki-directory {
     position: absolute;
-    z-index: 5;
+    inset: 0 auto 0 0;
+    z-index: 12;
+    width: min(300px, 86vw);
+    border-right: 1px solid var(--color-line);
+    box-shadow: 8px 0 28px rgba(15, 23, 42, 0.14);
   }
-  .wiki-directory { inset: 0; }
-  .wiki-preview {
-    inset: auto 0 0;
-    width: auto;
-    height: 52%;
-    border: 1px solid var(--color-line);
-    border-bottom: 0;
-    border-radius: 14px 14px 0 0;
-    box-shadow: 0 -8px 24px #11182720;
-  }
-  .wiki-preview.expanded { height: 90%; }
-  .expand-preview { font-size: 13px; }
 }
 @media (max-width: 768px) {
-  .wiki-top { padding-left: 52px; }
+  .wiki-top {
+    padding-left: 52px;
+  }
 }
 </style>

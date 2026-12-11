@@ -475,3 +475,121 @@ export interface WikiProvenanceParams {
   cursor?: string | null
   layer?: 'evidence' | 'runs' | 'both'
 }
+
+/* ── 写接口载荷与响应（契约 §5.12–§5.15）──────────────────────────────────── */
+
+export type WikiReviewAction = 'submit_review' | 'approve_facts' | 'reject_facts' | 'request_changes'
+export type WikiVerificationMethod = 'human_review' | 'rule_engine'
+
+export interface WikiCreateRevisionAssertionInput {
+  metric: string
+  entity_key: Record<string, unknown>
+  raw_value?: string | null
+  raw_unit?: string | null
+  normalized_value?: string | null
+  normalized_unit?: string | null
+  time_scope?: Record<string, unknown> | null
+  applicability?: Record<string, unknown> | null
+  record_scope?: Record<string, unknown> | null
+  statistic?: string | null
+  evidence_refs?: string[]
+}
+
+export interface WikiCreateRevisionRelationInput {
+  src: string
+  dst: string
+  relation_type: string
+  origin?: string | null
+  raw_type?: string | null
+  rule_version?: string | null
+  basis_note?: string | null
+  basis?: Record<string, unknown> | null
+  provenance_incomplete?: Record<string, unknown> | null
+}
+
+export interface WikiCreateRevisionInput {
+  request_id: string
+  base_revision_id: string | null
+  title: string
+  body_markdown: string
+  generation_method?: 'human' | 'template' | 'model_polish'
+  citations?: Array<{ marker: string; evidence_ref_id: string }>
+  assertions?: WikiCreateRevisionAssertionInput[]
+  relations?: WikiCreateRevisionRelationInput[]
+  change_note?: string | null
+}
+
+export interface WikiCreateRevisionResult {
+  revision: WikiRevision
+  relations: WikiGraphRelation[]
+  entry: WikiEntry
+  revalidation_required: boolean
+  revalidation?: {
+    changed: string[]
+    new: string[]
+    removed: string[]
+  }
+}
+
+export interface WikiSubmitReviewInput {
+  request_id: string
+  revision_id: string
+  expected_head_revision_id: string | null
+  action: WikiReviewAction
+  scope: {
+    full_revision: boolean
+    assertion_ids: string[]
+  }
+  verdict?: {
+    assertion?: WikiAssertionStatus | null
+  }
+  basis?: {
+    method?: WikiVerificationMethod
+    coverage?: string
+    rule_version?: string
+    evidence_ref_ids?: string[]
+    accounting?: Record<string, { checked: boolean; note?: string }>
+  }
+  note?: string | null
+}
+
+export interface WikiSubmitReviewResult {
+  review_event: WikiReviewEvent
+  revision: WikiRevision
+  entry: WikiEntry
+}
+
+export interface WikiPublishRevisionInput {
+  request_id: string
+  revision_id: string
+  expected_head_revision_id: string | null
+  note?: string | null
+}
+
+export interface WikiPublishRevisionResult {
+  entry: WikiEntry
+  revision: WikiRevision
+  publication: {
+    revision_id: string
+    previous_head_revision_id: string | null
+    published_at: string
+    published_by?: { user_id?: string; display_name?: string | null }
+    review_events: string[]
+    conflicted_assertions?: string[]
+  }
+}
+
+export interface WikiConfirmIdentityInput {
+  revision_id: string
+  method: 'human_review' | 'approved_alias'
+  entity_type?: string | null
+  canonical_entity_key?: string | null
+  alias?: string | null
+  note?: string | null
+}
+
+export interface WikiConfirmIdentityResult {
+  entry: WikiEntry
+  review_event: WikiReviewEvent
+  previous_key_part: string
+}

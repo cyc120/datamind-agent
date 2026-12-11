@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart LR
-    FE["Vue 3 SPA (frontend/src -> web/vue)"] --> API["FastAPI 入口 (datamind/api.py + datamind/routers/*, 116 路由)"]
+    FE["Vue 3 SPA (frontend/src -> web/vue)"] --> API["FastAPI 入口 (datamind/api.py + datamind/routers/*, 117 路由)"]
 
     subgraph Core["核心在线问答链路（前端消费）"]
         API --> AGENT["DataMindAgent (datamind/agent.py)"]

@@ -4,10 +4,19 @@ import { pageImageUrl } from '../../api/client'
 import type { WikiEvidenceRef } from '../../api/types'
 import { locatorVerdict, validPageNo } from '../fields/locator'
 import WikiIcon from './WikiIcon.vue'
+import WikiPageLightbox from './WikiPageLightbox.vue'
 import { markFor } from './wikiStatus'
 
-const props = defineProps<{ item: WikiEvidenceRef; first: boolean; standalone?: boolean }>()
+const props = defineProps<{
+  item: WikiEvidenceRef
+  first: boolean
+  standalone?: boolean
+  anchorId?: string
+  highlighted?: boolean
+  showTechnical?: boolean
+}>()
 const expanded = ref(props.first)
+const lightboxOpen = ref(false)
 const status = computed(() => {
   const validity = props.item.source_validity
   return validity === 'unavailable' || validity === 'stale' ? markFor('source', validity) : null
@@ -79,21 +88,46 @@ const state = ref('loading')
 watch(() => page.value?.url, () => (state.value = 'loading'))
 watch([() => props.first, () => props.item.evidence_ref_id], () => {
   expanded.value = props.first
+  lightboxOpen.value = false
 })
+watch(() => props.highlighted, (isHighlighted) => {
+  if (isHighlighted) expanded.value = true
+})
+const pageTitle = computed(() =>
+  [props.item.source_ref || props.item.source_kind || '来源原页', location.value].filter(Boolean).join(' · '),
+)
 </script>
 <template>
-  <details class="source" :open="expanded" @toggle="expanded = ($event.target as HTMLDetailsElement).open">
-    <summary>
-      {{ standalone ? '原文摘录' : item.source_ref || item.source_kind || '来源记录' }}
-      <small v-if="location">{{ location }}</small>
+  <details
+    :id="anchorId || undefined"
+    class="source"
+    :class="{ 'is-highlighted': highlighted }"
+    tabindex="-1"
+    :open="expanded"
+    @toggle="expanded = ($event.target as HTMLDetailsElement).open"
+  >
+    <summary class="source-summary">
+      <span class="source-head-main">
+        <WikiIcon name="kind-evidence" :size="14" />
+        <span>{{ standalone ? '原文摘录' : item.source_ref || item.source_kind || '来源记录' }}</span>
+      </span>
+      <span v-if="location" class="loc-pill tabular-mono">{{ location }}</span>
     </summary>
     <p v-if="status" class="source-status" :class="`tone-${status.tone}`">
       <WikiIcon :name="status.icon" :size="14" />{{ status.text }}
     </p>
     <p class="excerpt">{{ excerpt }}</p>
     <div v-if="expanded && page" class="source-page">
-      <a :href="page.url" target="_blank" rel="noopener noreferrer">查看原页 <WikiIcon name="ext-link" :size="14" /></a>
-      <div v-if="state !== 'error'" class="paper">
+      <div class="source-page-actions">
+        <button
+          type="button"
+          class="zoom-page-btn"
+          data-testid="wiki-source-zoom"
+          @click="lightboxOpen = true"
+        ><WikiIcon name="zoom-in" :size="14" />放大原页</button>
+        <a :href="page.url" target="_blank" rel="noopener noreferrer">新标签打开 <WikiIcon name="ext-link" :size="14" /></a>
+      </div>
+      <div v-if="state !== 'error'" class="paper" @click="lightboxOpen = true">
         <img
           :key="page.url"
           :src="page.url"
@@ -103,11 +137,33 @@ watch([() => props.first, () => props.item.evidence_ref_id], () => {
         /><i v-if="state === 'ready' && page.box" :style="page.box" />
       </div>
       <p v-else>原页预览暂不可用。</p>
+      <WikiPageLightbox
+        :open="lightboxOpen"
+        :image-url="page.url"
+        :title="pageTitle"
+        :box="page.box"
+        @close="lightboxOpen = false"
+      />
     </div>
     <details v-if="item.provenance_incomplete?.applies" class="provenance-gap">
       <summary>历史出处不完整</summary>
       <p v-if="missingFields">缺失字段 {{ missingFields }}</p>
       <p v-if="item.provenance_incomplete.reason_code">原因 {{ item.provenance_incomplete.reason_code }}</p>
+    </details>
+    <details v-if="showTechnical" class="source-tech">
+      <summary>技术信息（引用 id / 来源版本 / 哈希）</summary>
+      <dl class="tech-kv">
+        <dt>引用 id</dt>
+        <dd>{{ item.evidence_ref_id }}</dd>
+        <dt>内容摘要</dt>
+        <dd>{{ item.content_sha256 || '（字段缺失）' }}</dd>
+        <dt>指纹</dt>
+        <dd>{{ item.fingerprint || '（字段缺失）' }}</dd>
+        <template v-if="item.source_version">
+          <dt>来源版本</dt>
+          <dd>{{ JSON.stringify(item.source_version) }}</dd>
+        </template>
+      </dl>
     </details>
   </details>
 </template>
@@ -115,17 +171,47 @@ watch([() => props.first, () => props.item.evidence_ref_id], () => {
 .source {
   border: 1px solid var(--color-line);
   border-radius: 10px;
-  margin: 8px 0;
+  margin: 6px 0;
   overflow: hidden;
   background: var(--color-panel);
   box-shadow: var(--shadow-xs);
+  font-size: 13.5px;
+  transition: border-color 0.2s, box-shadow 0.2s;
 }
-.source > summary {
+.source.is-highlighted {
+  border-color: var(--color-line-strong);
+  box-shadow: var(--shadow-float);
+}
+.source-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 9px 12px;
   background: var(--color-surface-subtle);
   font-weight: 600;
   cursor: pointer;
   overflow-wrap: anywhere;
+  list-style: none;
+}
+.source-summary::-webkit-details-marker {
+  display: none;
+}
+.source-head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.loc-pill {
+  padding: 1px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-panel);
+  color: var(--color-muted);
+  font-size: 13.5px;
+  font-weight: 500;
 }
 .source p {
   margin: 8px 12px;
@@ -134,36 +220,68 @@ watch([() => props.first, () => props.item.evidence_ref_id], () => {
   white-space: pre-line;
   max-height: 16em;
   overflow: auto;
-}
-.source small {
-  color: var(--color-muted);
-  margin-inline-start: 6px;
+  line-height: 1.65;
 }
 .source-status {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 0;
+  font-size: 13.5px;
+  font-weight: 500;
 }
-.tone-warn,
-.provenance-gap {
+.source-status.tone-warn {
+  background: var(--color-warn-soft);
   color: var(--color-warn);
 }
-.tone-danger {
+.source-status.tone-danger {
+  background: var(--color-danger-soft);
   color: var(--color-danger);
 }
 .provenance-gap {
   margin: 8px 12px;
+  color: var(--color-warn);
+  font-size: 13.5px;
 }
 .provenance-gap summary {
   cursor: pointer;
 }
-.source-page a {
-  display: inline-block;
-  color: var(--color-accent);
+.source-page-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   margin: 0 12px 8px;
+}
+.zoom-page-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 7px;
+  background: var(--color-panel);
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.zoom-page-btn:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-subtle);
+}
+.source-page a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-accent);
+  font-size: 13.5px;
 }
 .paper {
   position: relative;
+  cursor: zoom-in;
 }
 .paper img {
   display: block;
@@ -173,5 +291,27 @@ watch([() => props.first, () => props.item.evidence_ref_id], () => {
   position: absolute;
   border: 2px solid var(--color-accent);
   background: var(--color-ring);
+}
+.source-tech {
+  margin: 8px 12px 10px;
+  border-top: 1px dashed var(--color-line);
+  padding-top: 8px;
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.source-tech summary {
+  cursor: pointer;
+}
+.tech-kv {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 6px 0 0;
+}
+.tech-kv dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  word-break: break-all;
+  color: var(--color-body);
 }
 </style>

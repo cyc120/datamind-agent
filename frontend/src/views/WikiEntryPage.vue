@@ -1,32 +1,54 @@
 <script setup lang="ts">
 import { useWikiRequests } from '../components/wiki/wikiRequests'
 /** 工作台内的词条阅读区。条目、版本及返回地址由 Wiki 工作区统一管理。 */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { renderMarkdown } from '../components/wiki/markdown'
-import { wikiEntryExportUrl, wikiEntryGraph, wikiEntryProvenance } from '../api/client'
+import AppIcon from '../components/ui/AppIcon.vue'
+import WikiIcon from '../components/wiki/WikiIcon.vue'
+import WikiRelationMap from '../components/wiki/WikiRelationMap.vue'
+import WikiReviewPublishPanel from '../components/wiki/WikiReviewPublishPanel.vue'
+import WikiRevisionDiff from '../components/wiki/WikiRevisionDiff.vue'
+import WikiRevisionEditor from '../components/wiki/WikiRevisionEditor.vue'
+import WikiSourceCard from '../components/wiki/WikiSourceCard.vue'
+import { citationPreviewExcerpt, resolveMarkerCitation, type ResolvedWikiCitation } from '../components/wiki/wikiCitationMarker'
+import { buildWikiFollowUpPrompt, wikiFollowUpLabel } from '../components/wiki/wikiFollowUp'
+import { entryTypeTone, markFor, nodeIcon } from '../components/wiki/wikiStatus'
+import { me, wikiEntryExportUrl, wikiEntryGraph, wikiEntryProvenance } from '../api/client'
 import type {
   WikiAssertion,
+  WikiConfirmIdentityResult,
+  WikiCreateRevisionResult,
   WikiEntry,
   WikiEntryDetailData,
   WikiEvidenceRef,
   WikiGraphData,
   WikiGraphRelation,
   WikiProvenanceData,
+  WikiPublishRevisionResult,
   WikiReviewEvent,
   WikiRevision,
   WikiRevisionSummary,
   WikiRunSummary,
+  WikiSubmitReviewResult,
   WikiTraceEventSummary,
 } from '../api/types'
 
 const group = useWikiRequests()
 
-const props = defineProps<{ id: string; fixedRevision: string; graphHref: string }>()
+const props = defineProps<{
+  id: string
+  fixedRevision: string
+  graphHref: string
+  embedded?: boolean
+}>()
 const emit = defineEmits<{
   back: []
   read: [id: string, revision?: string]
   version: [revision: string]
+  mutated: []
+  'ask-about': [prompt: string]
+  'title-loaded': [payload: { id: string; title: string }]
 }>()
 
 import { readWiki, type WikiError } from '../components/wiki/readWiki'
@@ -86,6 +108,18 @@ const ERROR_TEXT: Record<string, ErrorCopy> = {
   WIKI_VERSION_CONFLICT: {
     title: '版本冲突（WIKI_VERSION_CONFLICT · 409）',
     note: '地址栏里的版本与服务端的基线 / 正文摘要不一致。请重新拉取最新版本后再试（不是重试同一个请求）。',
+  },
+  WIKI_REVIEW_REQUIRED: {
+    title: '缺少复核记录（WIKI_REVIEW_REQUIRED · 409）',
+    note: '目标版本至少需要一条追加式复核记录才能发布。',
+  },
+  WIKI_ENTRY_IDENTITY_PENDING: {
+    title: '词条实体键待确认（WIKI_ENTRY_IDENTITY_PENDING · 409）',
+    note: '业务键为 pending 时允许编辑和复核草稿，但需先人工确认或关联已批准别名后才可发布。',
+  },
+  WIKI_VERIFICATION_SCOPE_REQUIRED: {
+    title: '核验依据不完整（WIKI_VERIFICATION_SCOPE_REQUIRED · 422）',
+    note: '标注主张为「已核验」时必须同时提供核验范围、方法、覆盖范围与规则版本。',
   },
   WIKI_EXPORT_TOO_LARGE: {
     title: '导出超过 300 条证据引用（WIKI_EXPORT_TOO_LARGE · 422）',
@@ -247,6 +281,28 @@ const partErrors = ref<{ revisions: WikiError | null; provenance: WikiError | nu
 })
 /** 引用 [n] → 证据锚点的定位反馈（"定位不可用"必须说出来，不能默默什么都不发生） */
 const locateNotice = ref('')
+const highlightedEvidenceId = ref('')
+const evidenceExpanded = ref(false)
+const INITIAL_EVIDENCE_VISIBLE = 6
+const bodyContainer = ref<HTMLElement | null>(null)
+const bodyScrollEl = ref<HTMLElement | null>(null)
+const activeSection = ref('body-card')
+const activeTab = ref<'article' | 'relations'>('article')
+let sectionObserver: IntersectionObserver | null = null
+const showDiff = ref(false)
+const editing = ref(false)
+const revalidationNotice = ref('')
+const userRoles = ref<string[]>([])
+const canEditRole = computed(() =>
+  userRoles.value.includes('admin') || userRoles.value.includes('reviewer'),
+)
+const hoveredCitation = ref<{
+  resolved: ResolvedWikiCitation
+  excerpt: string
+  x: number
+  y: number
+} | null>(null)
+let highlightTimer: number | null = null
 
 let loadToken = 0
 
@@ -280,6 +336,10 @@ async function load(): Promise<void> {
   partErrors.value = { revisions: null, provenance: null, neighborhood: null }
   provenanceMeta.value = null
   locateNotice.value = ''
+  evidenceExpanded.value = false
+  hoveredCitation.value = null
+  showDiff.value = false
+  editing.value = false
 
   if (!id) {
     pageError.value = { code: 'WIKI_ENTRY_NOT_FOUND', message: '地址里没有词条 id。' }
@@ -309,6 +369,9 @@ async function load(): Promise<void> {
     pageError.value = { code: String(err?.errorCode || 'HTTP_ERROR'), message: String(err?.message || err) }
   } else {
     detail.value = detailResult.value.data
+    if (detailResult.value.data?.entry?.title) {
+      emit('title-loaded', { id, title: detailResult.value.data.entry.title })
+    }
     if (detailResult.value.warnings.length) {
       provenanceMeta.value = {
         warnings: detailResult.value.warnings,
@@ -355,17 +418,72 @@ async function load(): Promise<void> {
   loading.value = false
 }
 
+watch(entryId, () => {
+  activeTab.value = 'article'
+})
+
 watch([entryId, requestedRevisionId], () => void load(), { immediate: true })
 
 const backLink = ref<HTMLAnchorElement | null>(null)
-onMounted(() => backLink.value?.focus({ preventScroll: true }))
-onBeforeUnmount(() => { loadToken++ })
+onMounted(() => {
+  backLink.value?.focus({ preventScroll: true })
+  void me()
+    .then((auth) => {
+      userRoles.value = Array.isArray(auth?.user?.roles) ? auth.user.roles.map(String) : []
+    })
+    .catch(() => {
+      userRoles.value = []
+    })
+})
+onBeforeUnmount(() => {
+  loadToken++
+  sectionObserver?.disconnect()
+  sectionObserver = null
+  if (highlightTimer != null) window.clearTimeout(highlightTimer)
+})
+
+function onRevisionCreated(result: WikiCreateRevisionResult): void {
+  editing.value = false
+  if (result.revalidation_required) {
+    const changed = (result.revalidation?.changed?.length ?? 0) + (result.revalidation?.new?.length ?? 0)
+    revalidationNotice.value = `新版本 ${result.revision.revision_id.slice(0, 12)}… 已创建；其中 ${changed || '部分'} 条主张内容相对基线有变动，核验状态已按规则重置为「未核验」，请在右侧复核面板重新核验。`
+  } else {
+    revalidationNotice.value = `新版本 ${result.revision.revision_id.slice(0, 12)}… 已创建。`
+  }
+  emit('mutated')
+  selectRevision(result.revision.revision_id)
+}
+
+function onReviewSubmitted(_result: WikiSubmitReviewResult): void {
+  revalidationNotice.value = ''
+  emit('mutated')
+  void load()
+}
+
+function onRevisionPublished(_result: WikiPublishRevisionResult): void {
+  revalidationNotice.value = ''
+  emit('mutated')
+  void load()
+}
+
+function onIdentityConfirmed(_result: WikiConfirmIdentityResult): void {
+  emit('mutated')
+  void load()
+}
 
 function backToGraph(): void {
   emit('back')
 }
 function openEntry(id: string): void {
   if (id) emit('read', id)
+}
+const followUpLabel = computed(() => wikiFollowUpLabel(entry.value))
+function askFollowUp(): void {
+  if (!entry.value) return
+  emit('ask-about', buildWikiFollowUpPrompt({
+    entry: entry.value,
+    assertions: revision.value?.assertions,
+  }))
 }
 function selectRevision(revision: string): void {
   emit('version', revision)
@@ -380,17 +498,103 @@ function reload(): void {
 }
 
 /** 「引用 [n] → 证据」的定位：**不用** `<a href="#…">`（hash 路由下会跳到不存在的路由，
-   实测会白屏），改用 scrollIntoView + focus。定位不到时给一句明确的话。 */
-function focusEvidence(refId: string): void {
+   实测会白屏），改用 scrollIntoView + focus + 展开并短暂高亮对应证据卡片。 */
+async function focusEvidence(refId: string): Promise<void> {
   if (!refId) return
+  const idx = evidenceList.value.findIndex((item) => item.evidence_ref_id === refId)
+  if (idx >= INITIAL_EVIDENCE_VISIBLE && !evidenceExpanded.value) {
+    evidenceExpanded.value = true
+    await nextTick()
+  }
   const el = document.getElementById(`wk-evidence-${refId}`)
   if (!el) {
     locateNotice.value = `引用 ${refId} 不在本次已加载的证据清单里（证据可能因上限被截断，或该引用已失效）。`
     return
   }
   locateNotice.value = ''
-  el.scrollIntoView({ block: 'center' })
+  highlightedEvidenceId.value = refId
+  if (highlightTimer != null) window.clearTimeout(highlightTimer)
+  highlightTimer = window.setTimeout(() => {
+    highlightedEvidenceId.value = ''
+    highlightTimer = null
+  }, 1800)
+  await nextTick()
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   ;(el as HTMLElement).focus({ preventScroll: true })
+}
+
+function decorateBodyMarkers(): void {
+  const root = bodyContainer.value
+  if (!root) return
+  const markers = root.querySelectorAll<HTMLElement>('.wkm-marker')
+  for (const el of markers) {
+    const resolved = resolveMarkerCitation(el.textContent, revision.value?.citations, evidenceList.value)
+    el.setAttribute('tabindex', '0')
+    el.setAttribute('role', 'button')
+    el.classList.add('is-interactive')
+    el.setAttribute(
+      'title',
+      resolved
+        ? `点击定位引用 ${resolved.marker}（${resolved.evidence?.source_ref || resolved.evidenceRefId}）`
+        : `未找到 ${el.textContent?.trim() || '该引用'} 对应的引用记录`,
+    )
+  }
+}
+
+function activateBodyMarker(markerEl: HTMLElement): void {
+  const rawText = markerEl.textContent?.trim() || ''
+  const resolved = resolveMarkerCitation(rawText, revision.value?.citations, evidenceList.value)
+  hoveredCitation.value = null
+  if (!resolved) {
+    locateNotice.value = `正文中的引用标记 ${rawText} 未在当前版本的引用清单中找到匹配记录。`
+    return
+  }
+  focusEvidence(resolved.evidenceRefId)
+}
+
+function onBodyClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null
+  const marker = target?.closest?.('.wkm-marker') as HTMLElement | null
+  if (!marker) return
+  activateBodyMarker(marker)
+}
+
+function onBodyKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  const target = event.target as HTMLElement | null
+  const marker = target?.closest?.('.wkm-marker') as HTMLElement | null
+  if (!marker) return
+  event.preventDefault()
+  activateBodyMarker(marker)
+}
+
+function onBodyPointerOver(event: PointerEvent): void {
+  if (event.pointerType === 'touch') return
+  const target = event.target as HTMLElement | null
+  const marker = target?.closest?.('.wkm-marker') as HTMLElement | null
+  if (!marker) return
+  const resolved = resolveMarkerCitation(marker.textContent, revision.value?.citations, evidenceList.value)
+  if (!resolved) {
+    hoveredCitation.value = null
+    return
+  }
+  const rect = marker.getBoundingClientRect()
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const popW = 320
+  const x = Math.min(Math.max(12, rect.left), Math.max(12, vw - popW - 12))
+  const y = rect.bottom + 180 > vh ? Math.max(12, rect.top - 150) : rect.bottom + 8
+  hoveredCitation.value = {
+    resolved,
+    excerpt: citationPreviewExcerpt(resolved, 180),
+    x,
+    y,
+  }
+}
+
+function onBodyPointerOut(event: PointerEvent): void {
+  const target = event.target as HTMLElement | null
+  if (target?.closest?.('.wkm-marker')) hoveredCitation.value = null
 }
 
 const exportHref = computed(() => wikiEntryExportUrl(entryId.value, requestedRevisionId.value || null))
@@ -403,27 +607,16 @@ const eventsUnavailable = computed(
 )
 
 const evidenceList = computed<WikiEvidenceRef[]>(() => provenance.value?.evidence_refs ?? [])
+const visibleEvidenceList = computed<WikiEvidenceRef[]>(() =>
+  evidenceExpanded.value ? evidenceList.value : evidenceList.value.slice(0, INITIAL_EVIDENCE_VISIBLE),
+)
+const hiddenEvidenceCount = computed(() =>
+  Math.max(0, evidenceList.value.length - visibleEvidenceList.value.length),
+)
+
+watch([bodyHtml, evidenceList], () => void nextTick(decorateBodyMarkers), { flush: 'post' })
 
 const provenanceSummary = computed(() => provenance.value?.summary ?? detail.value?.provenance_summary ?? null)
-
-/** 证据清单里定位是否可用：`locator` 缺失就是缺失 —— 由服务端给码，界面不自己判"大概在哪一页" */
-function locatorText(ref: WikiEvidenceRef): string {
-  const loc = ref.locator
-  if (!loc || typeof loc !== 'object') return '定位不可用（服务端未返回 locator；不猜测页 / 块 / bbox）'
-  const parts: string[] = []
-  const kind = (loc as any).locator_kind
-  if (kind) parts.push(String(kind))
-  const page = (loc as any).page_no
-  if (page != null) parts.push(`第 ${page} 页`)
-  const bbox = (loc as any).bbox
-  if (Array.isArray(bbox) && bbox.length) parts.push(`bbox [${bbox.map((n: any) => Number(n).toFixed(1)).join(', ')}]`)
-  const block = (loc as any).block_id
-  if (block) parts.push(`块 ${block}`)
-  const contract = (loc as any).contract_version
-  if (contract) parts.push(String(contract))
-  if (!parts.length) return '定位不可用（locator 存在但字段不全；原样显示而不补一个猜出来的位置）'
-  return parts.join(' · ')
-}
 
 /** `error_summary` 的三种形状（§5.7 约束 2）不得合并成一句"无错误" */
 function errorSummaryOf(run: WikiRunSummary): { kind: 'error' | 'none' | 'unavailable' | 'missing'; text: string } {
@@ -470,6 +663,25 @@ const relationOtherEnd = (relation: WikiGraphRelation): string => {
   return `${relation.src} → ${relation.dst}`
 }
 
+const neighborTitleMap = computed(() => {
+  const map = new Map<string, string>()
+  for (const node of neighborhood.value?.nodes ?? []) {
+    if (node.node_kind === 'entry' && node.entry?.title) {
+      map.set(node.node_id, node.entry.title)
+    }
+  }
+  return map
+})
+
+const relationOtherTitle = (relation: WikiGraphRelation): string => {
+  const other = relationOtherEnd(relation)
+  return neighborTitleMap.value.get(other) || other
+}
+
+const directRelationCount = computed(() =>
+  Math.max(relations.value.length, neighborhood.value?.relations?.length ?? 0),
+)
+
 const neighborEntries = computed(() => {
   const root = neighborhood.value?.root ?? entryId.value
   return (neighborhood.value?.nodes ?? [])
@@ -504,6 +716,118 @@ const reviewEvents = computed<WikiReviewEvent[]>(() => detail.value?.review_even
 const relations = computed<WikiGraphRelation[]>(() => detail.value?.relations ?? [])
 const runs = computed<WikiRunSummary[]>(() => provenance.value?.runs ?? [])
 const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events ?? [])
+
+const entryIcon = computed(() =>
+  entry.value ? nodeIcon({ node_kind: 'entry', entry: entry.value }) : 'kind-entry',
+)
+const entryTone = computed(() => entryTypeTone(entry.value?.entry_type))
+
+/** 三套独立状态行（分别映射、绝不合并，未知/缺失值原样呈现）。 */
+const statusDimensions = computed(() => [
+  {
+    key: 'publication',
+    testid: 'status-publication',
+    title: '发布流程状态（词条当前值）',
+    mark: markFor('publication', entry.value?.status?.publication),
+    fallback: statusLabel(entry.value?.status?.publication),
+  },
+  {
+    key: 'assertion',
+    testid: 'status-assertion',
+    title: '主张核验状态（词条当前值）',
+    mark: markFor('assertion', entry.value?.status?.assertion),
+    fallback: statusLabel(entry.value?.status?.assertion),
+  },
+  {
+    key: 'source',
+    testid: 'status-validity',
+    title: '来源有效性（词条当前值）',
+    mark: markFor('source', entry.value?.status?.source_validity),
+    fallback: statusLabel(entry.value?.status?.source_validity),
+  },
+])
+
+function assertionMark(value?: string | null) {
+  return markFor('assertion', value)
+}
+
+const REVIEW_ACTION_LABEL: Record<string, string> = {
+  submit_review: '提交复核',
+  approve_facts: '通过事实复核',
+  request_changes: '退回修改',
+  reject_facts: '驳回主张',
+  confirm_identity: '确认业务键',
+  publish: '发布版本',
+}
+
+function reviewActionText(action?: string | null): string {
+  if (!action) return '（字段缺失）'
+  return REVIEW_ACTION_LABEL[action] ? `${REVIEW_ACTION_LABEL[action]}（${action}）` : String(action)
+}
+
+function reviewActionTone(action?: string | null): 'ok' | 'info' | 'warn' | 'danger' | 'muted' {
+  if (action === 'approve_facts' || action === 'publish' || action === 'confirm_identity') return 'ok'
+  if (action === 'submit_review') return 'info'
+  if (action === 'request_changes') return 'warn'
+  if (action === 'reject_facts') return 'danger'
+  return 'muted'
+}
+
+const sectionNavItems = computed(() => [
+  { id: 'body-card', label: '正文', tier: 'reading', count: null as number | null },
+  { id: 'assertions-card', label: '主张核验', tier: 'reading', count: revision.value?.assertions?.length ?? 0 },
+  { id: 'relations-card', label: '关系', tier: 'reading', count: directRelationCount.value },
+  ...(entry.value && revision.value
+    ? [{ id: 'wiki-review-publish-panel', label: '复核与发布', tier: 'action', count: null as number | null }]
+    : []),
+  { id: 'status-card', label: '三套状态', tier: 'archive', count: null as number | null },
+  { id: 'evidence-card', label: '来源证据', tier: 'archive', count: evidenceList.value.length },
+  { id: 'runs-card', label: '运行轨迹', tier: 'archive', count: runs.value.length },
+  { id: 'reviews-card', label: '复核记录', tier: 'archive', count: reviewEvents.value.length },
+  { id: 'notice-card', label: '声明提示', tier: 'boundary', count: null as number | null },
+])
+
+function scrollToSection(testid: string): void {
+  const root = bodyScrollEl.value
+  const target = root?.querySelector<HTMLElement>(`[data-testid="${testid}"]`)
+  if (!target) return
+  activeSection.value = testid
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function bindSectionObserver(): void {
+  sectionObserver?.disconnect()
+  sectionObserver = null
+  if (activeTab.value !== 'article' || !bodyScrollEl.value || typeof IntersectionObserver === 'undefined') return
+  const root = bodyScrollEl.value
+  const ids = sectionNavItems.value.map((item) => item.id)
+  const nodes = ids
+    .map((id) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`))
+    .filter((el): el is HTMLElement => Boolean(el))
+  if (!nodes.length) return
+  sectionObserver = new IntersectionObserver(
+    (entries) => {
+      const visible = entries
+        .filter((e) => e.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)
+      if (visible[0]) {
+        const hit = visible[0].target.getAttribute('data-testid')
+        if (hit) activeSection.value = hit
+      }
+    },
+    { root, rootMargin: '-10% 0px -68% 0px', threshold: [0, 0.2] },
+  )
+  for (const node of nodes) sectionObserver.observe(node)
+}
+
+watch(
+  [activeTab, () => entry.value?.entry_id, () => revision.value?.revision_id],
+  () => {
+    activeSection.value = 'body-card'
+    void nextTick(bindSectionObserver)
+  },
+  { flush: 'post', immediate: true },
+)
 </script>
 
 <template>
@@ -517,32 +841,24 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
         <div class="wk-head-top">
           <!-- 返回入口用 <a> + @click.prevent：中键/新标签页可用，左键不整页刷新（见 backToGraph） -->
           <a ref="backLink" class="wk-btn wk-btn-ghost" :href="graphHref" data-testid="back-to-graph"
-             title="返回当前授权范围图，并保留本词条的选中状态" @click.prevent="backToGraph">
-            ← 返回关系图
+             title="返回知识库概览" @click.prevent="backToGraph">
+            ← {{ embedded ? '知识库概览' : '返回知识库' }}
           </a>
+          <span v-if="entry" class="wk-type-badge" :class="`type-${entryTone}`">
+            <WikiIcon :name="entryIcon" :size="14" />{{ entryTypeText(entry.entry_type) }}
+          </span>
           <h1 class="wk-title" data-testid="wiki-entry-title">
             {{ entry?.title || (loading ? '词条读取中…' : '词条')
             }}<span v-if="entry?.demo_data" class="wk-title-note" data-testid="demo-badge">（数据合成）</span>
           </h1>
+          <span v-if="entry?.category" class="wk-cat-badge">{{ entry.category }}</span>
+          <span v-if="readingHistory" class="wk-tag" data-testid="history-badge">历史版本</span>
         </div>
 
-        <!-- 状态标签单独一行：原来它们紧贴在标题后面，把标题挤得没有呼吸空间。
-             用户已要求移除两个标签：
-               「演示数据（demo_data=true）」—— 数据是合成演示这件事，用户打算换个位置说明，
-                                             待定；图谱页「范围与边界」卡片里仍有一条；
-               「指定版本」                    —— 当前读的是哪个版本，版本下拉框里已经写明，
-                                             不必再挂一个标签。
-             「历史版本」保留：它标的是"你正在看历史而非发布头"这种需要提醒的状态。 -->
-        <div v-if="readingHistory" class="wk-tags">
-          <span class="wk-tag" data-testid="history-badge">历史版本</span>
-        </div>
-
-        <!-- 三行，格式统一：都是纯文本、都不带英文括号。
-             原来：词条是 code 框、类型带（conclusion）、分类整个值是（未分类）—— 三行三种样子。 -->
         <p class="wk-sub" data-testid="wiki-entry-id">
           <span class="wk-sub-item">
             <span class="wk-sub-key">词条</span>
-            <span class="wk-sub-val">{{ entryId }}</span>
+            <span class="wk-sub-val wk-mono">{{ entryId }}</span>
           </span>
           <template v-if="entry">
             <span class="wk-sub-item">
@@ -557,16 +873,64 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
         </p>
 
         <div class="wk-toolbar">
-          <a class="wk-btn" :href="exportHref" data-testid="export-link"
-             title="按当前版本导出 Markdown（导出与页面走同一个授权投影）">导出 Markdown</a>
-          <button class="wk-btn wk-btn-ghost" type="button" data-testid="reload-entry" :disabled="loading" @click="reload">
-            {{ loading ? '读取中…' : '重新读取' }}
-          </button>
+          <div v-if="entry" class="wk-view-tabs" role="tablist" aria-label="词条视图切换">
+            <button
+              type="button"
+              role="tab"
+              class="wk-view-tab"
+              :aria-selected="activeTab === 'article'"
+              data-testid="tab-entry-article"
+              @click="activeTab = 'article'"
+            ><WikiIcon name="pane-preview" :size="14" />正文与溯源</button>
+            <button
+              type="button"
+              role="tab"
+              class="wk-view-tab"
+              :aria-selected="activeTab === 'relations'"
+              data-testid="tab-entry-relations"
+              @click="activeTab = 'relations'"
+            ><WikiIcon name="pane-graph" :size="14" />关系脉络<span v-if="directRelationCount" class="wk-tab-count tabular-mono">{{ directRelationCount }}</span></button>
+          </div>
+          <div class="wk-tool-group">
+            <button
+              v-if="entry && canEditRole"
+              class="wk-btn"
+              type="button"
+              :aria-expanded="editing"
+              data-testid="toggle-revision-editor"
+              @click="activeTab = 'article'; editing = !editing"
+            >
+              <WikiIcon name="edit-doc" :size="14" />{{ editing ? '取消修订' : '修订正文' }}
+            </button>
+            <button
+              v-if="revision && revisions.length > 1"
+              class="wk-btn wk-btn-ghost"
+              type="button"
+              :aria-expanded="showDiff"
+              data-testid="toggle-revision-diff"
+              @click="activeTab = 'article'; showDiff = !showDiff"
+            >
+              <WikiIcon name="diff" :size="14" />{{ showDiff ? '收起对比' : '版本对比' }}
+            </button>
+            <button
+              v-if="entry"
+              class="wk-btn wk-btn-ghost"
+              type="button"
+              data-testid="reader-ask-followup"
+              @click="askFollowUp"
+            >
+              <WikiIcon name="ask" :size="14" />{{ followUpLabel }}
+            </button>
+          </div>
+          <div class="wk-tool-group wk-tool-right">
+            <a class="wk-btn wk-btn-ghost" :href="exportHref" data-testid="export-link"
+               title="按当前版本导出 Markdown（导出与页面走同一个授权投影）">导出 Markdown</a>
+            <button class="wk-btn wk-btn-ghost" type="button" data-testid="reload-entry" :disabled="loading" @click="reload">
+              {{ loading ? '读取中…' : '重新读取' }}
+            </button>
+          </div>
         </div>
 
-        <!-- 这条说明原来挂在按钮后面，看起来像"操作的一部分"。移到单独一行、压小。
-             括号里原本还有「版本在地址栏 ?revision=」并包了 code 框 ——
-             URL 参数名是给开发者看的实现细节，读者只需要知道"刷新不会丢当前视图"。 -->
         <p class="wk-hint-inline">刷新页面仍停在这一词条与这一版本</p>
 
         <p v-if="requestedRevisionId && !requestedRevisionInList && !partErrors.revisions" class="wk-warn" data-testid="revision-not-in-list">
@@ -575,7 +939,31 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
         </p>
       </header>
 
-      <div class="wk-body">
+      <!-- 页内模块快速定位条（使用 scrollIntoView，严禁 # 锚点破坏 hash 路由） -->
+      <nav
+        v-if="!pageError && entry && activeTab === 'article'"
+        class="wk-sec-nav"
+        aria-label="词条页模块快速定位"
+        data-testid="entry-section-nav"
+      >
+        <span class="wk-sec-nav-label">页面模块</span>
+        <div class="wk-sec-nav-list">
+          <button
+            v-for="item in sectionNavItems"
+            :key="item.id"
+            type="button"
+            class="wk-sec-pill"
+            :class="[`is-tier-${item.tier}`, { 'is-active': activeSection === item.id }]"
+            :aria-current="activeSection === item.id ? 'location' : undefined"
+            @click="scrollToSection(item.id)"
+          >
+            <span>{{ item.label }}</span>
+            <span v-if="item.count !== null" class="wk-sec-count tabular-mono">{{ item.count }}</span>
+          </button>
+        </div>
+      </nav>
+
+      <div ref="bodyScrollEl" class="wk-body">
         <!-- ── 整页失败：明确说明，且**不**显示空态文案 ─────────────────── -->
         <section v-if="pageError" class="wk-card wk-card-error" role="alert" data-testid="entry-error">
           <h2 class="wk-card-title">{{ errorCopy(pageError.code).title }}</h2>
@@ -602,482 +990,666 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
         <p v-else-if="loading && !entry" class="wk-loading">正在读取词条与来源…</p>
 
         <template v-else>
-          <div class="wk-cols">
+          <div v-if="activeTab === 'relations' && entry" class="wk-relations-stage">
+            <WikiRelationMap
+              :entry="entry"
+              :initial-graph="neighborhood"
+              :evidence-count="evidenceList.length"
+              :run-count="runs.length"
+              @select-entry="openEntry"
+              @jump-provenance="activeTab = 'article'"
+            />
+          </div>
+          <div v-else class="wk-cols">
             <section class="wk-col" data-testid="detail-column">
               <!-- 三套状态：分别显示、不合并（契约 §7.1 / §5.4 的逐条禁令） -->
               <article class="reader-primary">
-              <section class="wk-card" data-testid="body-card">
-                <h2 class="wk-card-title">
-                  词条正文<span class="wk-card-note">与版本一一对应；同一 revision_id 的任何请求逐字节一致</span>
-                </h2>
-
-                <p v-if="!revision" class="wk-note" data-testid="no-revision">
-                  这个词条<strong>还没有任何版本</strong>：服务端返回 <code class="wk-code">revision: null</code>。
-                  这是"确实没有正文"，不是读取失败 —— 正文的生成走整理任务（问答页的「整理为知识词条」）。
-                </p>
-
-                <template v-else>
-                  <!-- 渲染后的正文。`data-testid` 留在容器上（渲染前后同一个测试点）；
-                       样式在下方 `.wk-md`（标题蓝色加粗、正文黑色、行距 1.75、表格有边框、
-                       行内 code 等宽浅底）。 -->
-                  <div v-if="bodyHtml" class="wk-md" data-testid="body-markdown" v-html="bodyHtml"></div>
-                  <p v-else class="wk-note" data-testid="body-markdown">
-                    （本版本正文为空字符串）
+              <p v-if="revalidationNotice" class="wk-warn" role="status" data-testid="revalidation-notice">
+                {{ revalidationNotice }}
+              </p>
+              <WikiRevisionEditor
+                v-if="editing && entry"
+                :entry-id="entryId"
+                :base-revision="revision"
+                :initial-title="entry.title"
+                :relations="relations"
+                :evidence-refs="evidenceList"
+                @cancel="editing = false"
+                @created="onRevisionCreated"
+                @reload-baseline="reload"
+              />
+              <WikiRevisionDiff
+                v-if="showDiff && revision"
+                :entry-id="entryId"
+                :current-revision="revision"
+                :revisions="revisions"
+                @close="showDiff = false"
+              />
+              <section class="wk-card wk-tier-reading" data-testid="body-card">
+                <header class="wk-card-band">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-reading" aria-hidden="true"><WikiIcon name="kind-entry" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>词条正文</span>
+                        <span class="wk-role-pill is-reading">正文</span>
+                      </h2>
+                      <span class="wk-card-note">与版本一一对应；同一 revision_id 的任何请求逐字节一致</span>
+                    </div>
+                  </div>
+                </header>
+                <div class="wk-card-inner">
+                  <p v-if="!revision" class="wk-note" data-testid="no-revision">
+                    这个词条<strong>还没有任何版本</strong>：服务端返回 <code class="wk-code">revision: null</code>。
+                    这是"确实没有正文"，不是读取失败 —— 正文的生成走整理任务（问答页的「整理为知识词条」）。
                   </p>
 
-                  <dl class="wk-kv">
-                    <dt>revision_id</dt><dd class="wk-mono" data-testid="revision-id">{{ revision.revision_id }}</dd>
-                    <dt>base_revision_id</dt>
-                    <dd class="wk-mono">{{ revision.base_revision_id || 'null（首版）' }}</dd>
-                    <dt>正文摘要 body_sha256</dt><dd class="wk-mono">{{ shortHash(revision.body_sha256) || '（字段缺失）' }}</dd>
-                    <dt>作者</dt><dd>{{ text(revision.author?.display_name || revision.author?.user_id) }}</dd>
-                    <dt>生成方式</dt>
-                    <dd>
-                      {{ text(revision.generation?.method) }}
-                      <template v-if="revision.generation?.template_version">
-                        · 模板 {{ revision.generation.template_version }}
-                      </template>
-                      <template v-if="revision.generation?.model_id">
-                        · 模型 {{ revision.generation.model_id }}
-                      </template>
-                    </dd>
-                    <dt>创建时间</dt><dd>{{ whenText(revision.created_at) || '（字段缺失）' }}</dd>
-                  </dl>
-
-                  <template v-if="revision.citations?.length">
-                    <h3 class="wk-sub-title">
-                      引用标记（{{ revision.citations.length }} 条，可定位到下方证据清单）
-                    </h3>
-                    <p class="wk-note">
-                      点标记会滚动并聚焦到对应证据；<strong>不用</strong> <code class="wk-code">#锚点</code> 跳转 ——
-                      hash 路由下那会跳到不存在的路由（本项目实测过白屏）。
+                  <template v-else>
+                    <div
+                      v-if="bodyHtml"
+                      ref="bodyContainer"
+                      class="wk-md"
+                      data-testid="body-markdown"
+                      v-html="bodyHtml"
+                      @click="onBodyClick"
+                      @keydown="onBodyKeydown"
+                      @pointerover="onBodyPointerOver"
+                      @pointerout="onBodyPointerOut"
+                    ></div>
+                    <p v-else class="wk-note" data-testid="body-markdown">
+                      （本版本正文为空字符串）
                     </p>
-                    <ul class="wk-cite-list">
-                      <li v-for="cite in revision.citations" :key="cite.marker + cite.evidence_ref_id">
-                        <button class="wk-cite-btn" type="button" @click="focusEvidence(cite.evidence_ref_id)">
-                          {{ cite.marker || '引用' }}
-                        </button>
-                        <span class="wk-mono">{{ cite.evidence_ref_id }}</span>
-                      </li>
-                    </ul>
-                  </template>
-                  <p v-else class="wk-note">本版本没有引用标记（<code class="wk-code">citations: []</code>）。</p>
+                    <div
+                      v-if="hoveredCitation"
+                      class="wk-cite-pop"
+                      role="tooltip"
+                      data-testid="wiki-citation-popover"
+                      :style="{ left: `${hoveredCitation.x}px`, top: `${hoveredCitation.y}px` }"
+                    >
+                      <p class="wk-cite-pop-head">
+                        <strong>{{ hoveredCitation.resolved.marker }}</strong>
+                        <span>{{ hoveredCitation.resolved.evidence?.source_ref || hoveredCitation.resolved.evidenceRefId }}</span>
+                      </p>
+                      <p class="wk-cite-pop-body">{{ hoveredCitation.excerpt }}</p>
+                      <p class="wk-cite-pop-foot">点击跳转并展开完整证据</p>
+                    </div>
 
-                  <p v-if="locateNotice" class="wk-warn" data-testid="locate-notice">{{ locateNotice }}</p>
-                </template>
+                    <div class="wk-meta-foot">
+                      <div class="wk-meta-strip">
+                        <span><strong class="wk-meta-k">版本</strong> <code class="wk-code" data-testid="revision-id">{{ revision.revision_id }}</code></span>
+                        <span><strong class="wk-meta-k">作者</strong> {{ text(revision.author?.display_name || revision.author?.user_id) }}</span>
+                        <span><strong class="wk-meta-k">创建</strong> <span class="tabular-mono">{{ whenText(revision.created_at) || '（字段缺失）' }}</span></span>
+                      </div>
+                      <details class="wk-folds wk-meta-fold">
+                        <summary>版本技术元数据（基线 / SHA-256 / 生成方式）</summary>
+                        <dl class="wk-kv">
+                          <dt>base_revision_id</dt>
+                          <dd class="wk-mono">{{ revision.base_revision_id || 'null（首版）' }}</dd>
+                          <dt>正文摘要 body_sha256</dt><dd class="wk-mono">{{ shortHash(revision.body_sha256) || '（字段缺失）' }}</dd>
+                          <dt>生成方式</dt>
+                          <dd>
+                            {{ text(revision.generation?.method) }}
+                            <template v-if="revision.generation?.template_version">
+                              · 模板 {{ revision.generation.template_version }}
+                            </template>
+                            <template v-if="revision.generation?.model_id">
+                              · 模型 {{ revision.generation.model_id }}
+                            </template>
+                          </dd>
+                        </dl>
+                      </details>
+                    </div>
+
+                    <template v-if="revision.citations?.length">
+                      <h3 class="wk-sub-title">
+                        引用标记（{{ revision.citations.length }} 条，可定位到下方证据清单）
+                      </h3>
+                      <p class="wk-note">
+                        点标记会滚动并聚焦到对应证据；<strong>不用</strong> <code class="wk-code">#锚点</code> 跳转 ——
+                        hash 路由下那会跳到不存在的路由（本项目实测过白屏）。
+                      </p>
+                      <ul class="wk-cite-list">
+                        <li v-for="cite in revision.citations" :key="cite.marker + cite.evidence_ref_id">
+                          <button class="wk-cite-btn" type="button" @click="focusEvidence(cite.evidence_ref_id)">
+                            {{ cite.marker || '引用' }}
+                          </button>
+                          <span class="wk-mono">{{ cite.evidence_ref_id }}</span>
+                        </li>
+                      </ul>
+                    </template>
+                    <p v-else class="wk-note">本版本没有引用标记（<code class="wk-code">citations: []</code>）。</p>
+
+                    <p v-if="locateNotice" class="wk-warn" data-testid="locate-notice">{{ locateNotice }}</p>
+                  </template>
+                </div>
               </section>
 
               <!-- 主张与核验记账 -->
-              <section class="wk-card" data-testid="assertions-card">
-                <h2 class="wk-card-title">
-                  主张与核验<span class="wk-card-note">核验状态是<strong>记账结果</strong>，不证明指标语义</span>
-                </h2>
-                <p v-if="!revision?.assertions?.length" class="wk-note">
-                  本版本没有主张（<code class="wk-code">assertions: []</code>）。
-                </p>
-                <ol v-else class="wk-assertions">
-                  <li v-for="assertion in revision.assertions" :key="assertion.assertion_id" class="wk-assertion">
-                    <p class="wk-assertion-head">
-                      {{ text(assertion.metric, '（未标注指标）') }}
-                      <span class="wk-assertion-value">{{ assertionValueText(assertion) }}</span>
-                    </p>
-                    <dl class="wk-kv">
-                      <dt>核验状态</dt><dd>{{ statusLabel(assertion.verification?.status) }}</dd>
-                      <dt>统计口径 statistic</dt><dd>{{ text(assertion.statistic) }}</dd>
-                      <dt>时间范围 time_scope</dt><dd class="wk-mono">{{ prettyJson(assertion.time_scope) }}</dd>
-                      <dt>适用范围 applicability</dt><dd class="wk-mono">{{ prettyJson(assertion.applicability) }}</dd>
-                      <dt>记录范围 record_scope</dt><dd class="wk-mono">{{ prettyJson(assertion.record_scope) }}</dd>
-                      <dt>实体键 entity_key</dt><dd class="wk-mono">{{ prettyJson(assertion.entity_key) }}</dd>
-                      <dt>比较身份 comparison_key</dt><dd class="wk-mono">{{ shortHash(assertion.comparison_key) || '（字段缺失）' }}</dd>
-                      <dt>核验时间 / 人</dt>
-                      <dd>
-                        {{ whenText(assertion.verification?.checked_at) || '（字段缺失）' }} ·
-                        {{ text(assertion.verification?.checked_by?.method) }}
-                      </dd>
-                      <dt>规则版本</dt><dd>{{ text(assertion.verification?.rule_version) }}</dd>
-                      <dt>证据引用</dt>
-                      <dd>
-                        <template v-if="assertion.evidence_refs?.length">
-                          <button
-                            v-for="refId in assertion.evidence_refs"
-                            :key="refId"
-                            class="wk-cite-btn"
-                            type="button"
-                            @click="focusEvidence(refId)"
-                          >{{ refId }}</button>
-                        </template>
-                        <template v-else>（没有证据引用：该主张的核验状态最多到 insufficient）</template>
-                      </dd>
-                    </dl>
+              <section class="wk-card wk-tier-reading" data-testid="assertions-card">
+                <header class="wk-card-band">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-ok" aria-hidden="true"><WikiIcon name="assertion-verified" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>主张与核验</span>
+                        <span class="wk-role-pill is-reading">核验记账</span>
+                        <span class="wk-count-pill tabular-mono">{{ revision?.assertions?.length ?? 0 }}</span>
+                      </h2>
+                      <span class="wk-card-note">核验状态是<strong>记账结果</strong>，不证明指标语义</span>
+                    </div>
+                  </div>
+                </header>
+                <div class="wk-card-inner">
+                  <p v-if="!revision?.assertions?.length" class="wk-note">
+                    本版本没有主张（<code class="wk-code">assertions: []</code>）。
+                  </p>
+                  <ol v-else class="wk-assertions">
+                    <li v-for="assertion in revision.assertions" :key="assertion.assertion_id" class="wk-assertion">
+                      <div class="wk-assertion-head">
+                        <div class="wk-assertion-title-row">
+                          <span class="wk-assertion-metric">{{ text(assertion.metric, '（未标注指标）') }}</span>
+                          <span
+                            v-if="assertionMark(assertion.verification?.status)"
+                            class="wk-status-pill"
+                            :class="`tone-${assertionMark(assertion.verification?.status)!.tone}`"
+                          >
+                            <WikiIcon :name="assertionMark(assertion.verification?.status)!.icon" :size="14" />
+                            {{ assertionMark(assertion.verification?.status)!.text }}
+                          </span>
+                          <span v-else class="wk-status-pill tone-muted">{{ statusLabel(assertion.verification?.status) }}</span>
+                        </div>
+                        <span class="wk-assertion-value tabular-mono">{{ assertionValueText(assertion) }}</span>
+                      </div>
+                      <dl class="wk-kv">
+                        <dt>核验状态</dt><dd>{{ statusLabel(assertion.verification?.status) }}</dd>
+                        <dt>统计口径 statistic</dt><dd>{{ text(assertion.statistic) }}</dd>
+                        <dt>时间范围 time_scope</dt><dd class="wk-mono">{{ prettyJson(assertion.time_scope) }}</dd>
+                        <dt>适用范围 applicability</dt><dd class="wk-mono">{{ prettyJson(assertion.applicability) }}</dd>
+                        <dt>记录范围 record_scope</dt><dd class="wk-mono">{{ prettyJson(assertion.record_scope) }}</dd>
+                        <dt>实体键 entity_key</dt><dd class="wk-mono">{{ prettyJson(assertion.entity_key) }}</dd>
+                        <dt>比较身份 comparison_key</dt><dd class="wk-mono">{{ shortHash(assertion.comparison_key) || '（字段缺失）' }}</dd>
+                        <dt>核验时间 / 人</dt>
+                        <dd>
+                          {{ whenText(assertion.verification?.checked_at) || '（字段缺失）' }} ·
+                          {{ text(assertion.verification?.checked_by?.method) }}
+                        </dd>
+                        <dt>规则版本</dt><dd>{{ text(assertion.verification?.rule_version) }}</dd>
+                        <dt>证据引用</dt>
+                        <dd>
+                          <template v-if="assertion.evidence_refs?.length">
+                            <button
+                              v-for="refId in assertion.evidence_refs"
+                              :key="refId"
+                              class="wk-cite-btn"
+                              type="button"
+                              @click="focusEvidence(refId)"
+                            >{{ refId }}</button>
+                          </template>
+                          <template v-else>（没有证据引用：该主张的核验状态最多到 insufficient）</template>
+                        </dd>
+                      </dl>
 
-                    <h4 class="wk-sub-title">核验记账（逐项显示，缺项就写缺项）</h4>
-                    <p v-if="!countKeys(assertion.verification?.accounting)" class="wk-note">
-                      服务端没有给出记账字段（<code class="wk-code">accounting</code> 缺失）——
-                      界面<strong>不会</strong>因此显示"已核验"。
-                    </p>
-                    <dl v-else class="wk-kv">
-                      <template v-for="(value, key) in assertion.verification?.accounting" :key="String(key)">
-                        <dt>{{ key }}</dt>
-                        <dd class="wk-mono">{{ typeof value === 'object' ? prettyJson(value) : String(value) }}</dd>
-                      </template>
-                    </dl>
-                    <p v-if="assertion.verification?.coverage" class="wk-note">
-                      覆盖范围 coverage：<span class="wk-mono">{{ prettyJson(assertion.verification.coverage) }}</span>
-                    </p>
-                  </li>
-                </ol>
+                      <h4 class="wk-sub-title">核验记账（逐项显示，缺项就写缺项）</h4>
+                      <p v-if="!countKeys(assertion.verification?.accounting)" class="wk-note">
+                        服务端没有给出记账字段（<code class="wk-code">accounting</code> 缺失）——
+                        界面<strong>不会</strong>因此显示"已核验"。
+                      </p>
+                      <dl v-else class="wk-kv">
+                        <template v-for="(value, key) in assertion.verification?.accounting" :key="String(key)">
+                          <dt>{{ key }}</dt>
+                          <dd class="wk-mono">{{ typeof value === 'object' ? prettyJson(value) : String(value) }}</dd>
+                        </template>
+                      </dl>
+                      <p v-if="assertion.verification?.coverage" class="wk-note">
+                        覆盖范围 coverage：<span class="wk-mono">{{ prettyJson(assertion.verification.coverage) }}</span>
+                      </p>
+                    </li>
+                  </ol>
+                </div>
               </section>
 
               <!-- 关系：本版本的关系 + 该词条的授权邻域统计（两个口径分开说） -->
-              <section class="wk-card" data-testid="relations-card">
-                <h2 class="wk-card-title">
-                  关系<span class="wk-card-note">本版本的关系 + 该词条的授权关系邻域</span>
-                </h2>
-
-                <h3 class="wk-sub-title">本版本记录的关系（{{ relations.length }} 条）</h3>
-                <ul v-if="relations.length" class="wk-list">
-                  <li v-for="relation in relations" :key="relation.relation_id" class="wk-list-item">
-                    <p class="wk-list-head">
-                      {{ text(relation.label || relation.relation_type) }}
-                      <span class="wk-list-sub">
-                        {{ relation.direction === 'undirected' ? '无向' : '有向' }} ·
-                        {{ relation.supported ? '已支持的关系类型' : '未支持的关系类型（原值保留）' }}
-                      </span>
-                    </p>
-                    <p class="wk-note">
-                      另一端：<button class="wk-linkbtn" type="button" @click="openEntry(relationOtherEnd(relation))">
-                        {{ relationOtherEnd(relation) }}
-                      </button>
-                       · 原始类型 <span class="wk-mono">{{ text(relation.raw_type) }}</span>
-                       <template v-if="relation.rule_version"> · 规则 {{ relation.rule_version }}</template>
-                    </p>
-                    <p v-if="relation.basis" class="wk-note">
-                      依据：<span class="wk-mono">{{ prettyJson(relation.basis) }}</span>
-                    </p>
-                    <p v-if="relation.unsupported_reason" class="wk-note">
-                      未支持原因码：<span class="wk-mono">{{ relation.unsupported_reason }}</span>
-                    </p>
-                    <p v-if="relation.provenance_incomplete?.applies" class="wk-warn wk-warn-tight">
-                      该关系的溯源不完整（provenance_incomplete.applies=true）：缺失字段原样呈现，不推测补全。
-                    </p>
-                  </li>
-                </ul>
-                <p v-else class="wk-note">本版本没有关系记录（<code class="wk-code">relations: []</code>）。</p>
-
-                <h3 class="wk-sub-title">授权关系邻域（这一项是单独一次统计）</h3>
-                <p v-if="partErrors.neighborhood" class="wk-error-note" data-testid="neighborhood-error">
-                  邻域读取失败（错误码 {{ partErrors.neighborhood.errorCode || 'HTTP_ERROR' }}）：
-                  {{ partErrors.neighborhood.message }}。这是读取失败，不是「没有邻居」。
-                </p>
-                <template v-else-if="neighborhood">
-                  <p class="wk-note" data-testid="neighborhood-line">{{ neighborhoodLine }}</p>
-                  <details class="wk-folds">
-                    <summary>邻域与空间图的口径区别</summary>
-                    <p class="wk-note">
-                      邻域与空间图是两个不同的口径：这里算的是<strong>这一个词条</strong>在授权范围内的邻居
-                      （只取一层，每批 50 个）；空间图是<strong>整个授权范围</strong>的一页。
-                      两者都只统计当前授权、当前图层、已加载的对象。
-                    </p>
-                  </details>
-                  <ul v-if="neighborEntries.length" class="wk-chips">
-                    <li v-for="item in neighborEntries" :key="item.id">
-                      <button class="wk-chip" type="button" @click="openEntry(item.id)">{{ item.title }}</button>
+              <section class="wk-card wk-tier-reading" data-testid="relations-card">
+                <header class="wk-card-band">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-reading" aria-hidden="true"><WikiIcon name="pane-graph" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>关系</span>
+                        <span class="wk-role-pill is-reading">知识关联</span>
+                        <span class="wk-count-pill tabular-mono">{{ directRelationCount }}</span>
+                      </h2>
+                      <span class="wk-card-note">本版本的关系 + 该词条的授权关系邻域</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="wk-btn wk-btn-ghost"
+                    data-testid="open-relation-map"
+                    @click="activeTab = 'relations'"
+                  ><WikiIcon name="pane-graph" :size="14" />在三列关系脉络中查看 →</button>
+                </header>
+                <div class="wk-card-inner">
+                  <h3 class="wk-sub-title">本版本记录的关系（{{ relations.length }} 条）</h3>
+                  <ul v-if="relations.length" class="wk-list">
+                    <li v-for="relation in relations" :key="relation.relation_id" class="wk-list-item">
+                      <p class="wk-list-head">
+                        <span class="wk-rel-pill">{{ text(relation.label || relation.relation_type) }}</span>
+                        <span class="wk-list-sub">
+                          {{ relation.direction === 'undirected' ? '无向' : '有向' }} ·
+                          {{ relation.supported ? '已支持的关系类型' : '未支持的关系类型（原值保留）' }}
+                        </span>
+                      </p>
+                      <p class="wk-note">
+                        另一端：<button class="wk-linkbtn" type="button" @click="openEntry(relationOtherEnd(relation))">
+                          {{ relationOtherTitle(relation) }}
+                        </button>
+                         · 原始类型 <span class="wk-mono">{{ text(relation.raw_type) }}</span>
+                         <template v-if="relation.rule_version"> · 规则 {{ relation.rule_version }}</template>
+                      </p>
+                      <p v-if="relation.basis" class="wk-note">
+                        依据：<span class="wk-mono">{{ prettyJson(relation.basis) }}</span>
+                      </p>
+                      <p v-if="relation.unsupported_reason" class="wk-note">
+                        未支持原因码：<span class="wk-mono">{{ relation.unsupported_reason }}</span>
+                      </p>
+                      <p v-if="relation.provenance_incomplete?.applies" class="wk-warn wk-warn-tight">
+                        该关系的溯源不完整（provenance_incomplete.applies=true）：缺失字段原样呈现，不推测补全。
+                      </p>
                     </li>
                   </ul>
-                  <p v-else class="wk-note">本次邻域返回里没有其它词条节点（孤立词条，或邻居尚未加载）。</p>
-                </template>
+                  <p v-else class="wk-note">本版本没有关系记录（<code class="wk-code">relations: []</code>）。</p>
+
+                  <div class="wk-sub-block">
+                    <h3 class="wk-sub-title">授权关系邻域（这一项是单独一次统计）</h3>
+                    <p v-if="partErrors.neighborhood" class="wk-error-note" data-testid="neighborhood-error">
+                      邻域读取失败（错误码 {{ partErrors.neighborhood.errorCode || 'HTTP_ERROR' }}）：
+                      {{ partErrors.neighborhood.message }}。这是读取失败，不是「没有邻居」。
+                    </p>
+                    <template v-else-if="neighborhood">
+                      <p class="wk-note" data-testid="neighborhood-line">{{ neighborhoodLine }}</p>
+                      <details class="wk-folds">
+                        <summary>邻域与空间图的口径区别</summary>
+                        <p class="wk-note">
+                          邻域与空间图是两个不同的口径：这里算的是<strong>这一个词条</strong>在授权范围内的邻居
+                          （只取一层，每批 50 个）；空间图是<strong>整个授权范围</strong>的一页。
+                          两者都只统计当前授权、当前图层、已加载的对象。
+                        </p>
+                      </details>
+                      <ul v-if="neighborEntries.length" class="wk-chips">
+                        <li v-for="item in neighborEntries" :key="item.id">
+                          <button class="wk-chip" type="button" @click="openEntry(item.id)">{{ item.title }}</button>
+                        </li>
+                      </ul>
+                      <p v-else class="wk-note">本次邻域返回里没有其它词条节点（孤立词条，或邻居尚未加载）。</p>
+                    </template>
+                  </div>
+                </div>
+              </section>
+
+              <!-- 右侧治理与溯源栏 -->
+              </article><aside class="reader-aside" aria-label="版本与出处">
+              <section class="wk-card wk-tier-action wk-version-bar">
+                <header class="wk-card-band is-action is-compact">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-action" aria-hidden="true"><AppIcon name="clock" :size="15" /></span>
+                    <span class="wk-card-title">版本控制</span>
+                  </div>
+                  <span class="wk-role-pill" :class="readingHistory ? 'is-warn' : 'is-action'">
+                    {{ readingHistory ? '历史版本' : '当前头' }}
+                  </span>
+                </header>
+                <div class="wk-card-inner is-compact">
+                  <label class="wk-field">
+                    <span class="wk-field-label">版本</span>
+                    <!-- 版本写在 query 上：刷新与分享都停在同一词条与同一版本（契约 §8.1） -->
+                    <select class="wk-select" data-testid="revision-select"
+                            :value="requestedRevisionId"
+                            @change="onRevisionChange">
+                      <option value="">当前发布头（不指定版本）</option>
+                      <option v-for="row in revisions" :key="row.revision_id" :value="row.revision_id">
+                        {{ revisionOptionText(row) }}
+                      </option>
+                    </select>
+                  </label>
+                </div>
+              </section>
+              <WikiReviewPublishPanel
+                v-if="entry && revision"
+                :entry="entry"
+                :revision="revision"
+                :review-events="reviewEvents"
+                :user-roles="userRoles"
+                @reviewed="onReviewSubmitted"
+                @published="onRevisionPublished"
+                @identity-confirmed="onIdentityConfirmed"
+                @reload-entry="reload"
+              />
+              <section class="wk-card wk-tier-archive" data-testid="status-card">
+                <header class="wk-card-band is-archive">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-archive" aria-hidden="true"><AppIcon name="check" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>三套状态</span>
+                        <span class="wk-role-pill is-archive">独立维度</span>
+                      </h2>
+                      <span class="wk-card-note">分别来自三个独立字段，不合并成一个"总状态"</span>
+                    </div>
+                  </div>
+                </header>
+                <div class="wk-card-inner">
+                  <ul class="wk-dim-list" aria-label="三套独立状态维度">
+                    <li v-for="dim in statusDimensions" :key="dim.key" class="wk-dim-row">
+                      <span class="wk-dim-label">{{ dim.title }}</span>
+                      <span
+                        v-if="dim.mark"
+                        class="wk-status-pill"
+                        :class="`tone-${dim.mark.tone}`"
+                        :data-testid="dim.testid"
+                      >
+                        <WikiIcon :name="dim.mark.icon" :size="14" />{{ dim.mark.text }}
+                      </span>
+                      <span v-else class="wk-status-pill tone-muted" :data-testid="dim.testid">{{ dim.fallback }}</span>
+                    </li>
+                  </ul>
+
+                  <dl class="wk-kv wk-kv-extra">
+                    <dt>本版本记录的状态快照</dt>
+                    <dd data-testid="status-revision">
+                      {{ revision ? statusLabel(revision.publication_status) : '（没有版本对象）' }}
+                      <span class="wk-note-inline">
+                        历史版本只带它自己记录的状态。把当前状态贴到历史版本上，等于用新事实改写历史的读取结果。
+                      </span>
+                    </dd>
+                    <dt>业务键人工确认</dt>
+                    <dd>{{ statusLabel(entry?.confirmation) }}</dd>
+                  </dl>
+
+                  <details v-if="entry?.business_key" class="wk-folds">
+                    <summary>业务键原值（不做归一展示）</summary>
+                    <dl class="wk-kv">
+                      <dt>space_id</dt><dd>{{ entry.business_key.space_id }}</dd>
+                      <dt>namespace</dt><dd>{{ entry.business_key.namespace }}</dd>
+                      <dt>entry_type</dt><dd>{{ entry.business_key.entry_type }}</dd>
+                      <dt>key_part</dt><dd class="wk-mono">{{ prettyJson(entry.business_key.key_part) }}</dd>
+                      <dt>confirmation</dt><dd>{{ statusLabel(entry.business_key.confirmation) }}</dd>
+                    </dl>
+                  </details>
+                </div>
               </section>
 
               <!-- 来源证据 -->
-              </article><aside class="reader-aside" aria-label="版本与出处"><section class="wk-card"><label class="wk-field">
-            <span class="wk-field-label">版本</span>
-            <!-- 版本写在 query 上：刷新与分享都停在同一词条与同一版本（契约 §8.1） -->
-            <select class="wk-select" data-testid="revision-select"
-                    :value="requestedRevisionId"
-                    @change="onRevisionChange">
-              <option value="">当前发布头（不指定版本）</option>
-              <option v-for="row in revisions" :key="row.revision_id" :value="row.revision_id">
-                {{ revisionOptionText(row) }}
-              </option>
-            </select>
-          </label>
+              <section class="wk-card wk-tier-archive" data-testid="evidence-card">
+                <header class="wk-card-band is-archive">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-archive" aria-hidden="true"><WikiIcon name="kind-evidence" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>来源证据</span>
+                        <span class="wk-role-pill is-archive">原文溯源</span>
+                        <span class="wk-count-pill tabular-mono">{{ evidenceList.length }}</span>
+                      </h2>
+                      <span class="wk-card-note">定位逐项给出；不可解析时写"定位不可用"</span>
+                    </div>
+                  </div>
+                </header>
+                <div class="wk-card-inner">
+                  <p v-if="partErrors.provenance" class="wk-error-note" data-testid="provenance-error">
+                    证据与轨迹读取失败（错误码 {{ partErrors.provenance.errorCode || 'HTTP_ERROR' }}）：
+                    {{ partErrors.provenance.message }}。读取失败<strong>不等于</strong>「没有证据」。
+                    <template v-if="detail?.provenance_summary">
+                      下面是词条详情接口顺带返回的摘要，口径相同但覆盖面更小。
+                    </template>
+                  </p>
 
-</section>
-              <section class="wk-card" data-testid="status-card">
-                <h2 class="wk-card-title">
-                  三套状态<span class="wk-card-note">分别来自三个独立字段，不合并成一个"总状态"</span>
-                </h2>
-                <dl class="wk-kv">
-                  <dt>发布流程状态（词条当前值）</dt>
-                  <dd data-testid="status-publication">{{ statusLabel(entry?.status?.publication) }}</dd>
-                  <dt>主张核验状态（词条当前值）</dt>
-                  <dd data-testid="status-assertion">{{ statusLabel(entry?.status?.assertion) }}</dd>
-                  <dt>来源有效性（词条当前值）</dt>
-                  <dd data-testid="status-validity">{{ statusLabel(entry?.status?.source_validity) }}</dd>
-                  <dt>本版本记录的状态快照</dt>
-                  <dd data-testid="status-revision">
-                    {{ revision ? statusLabel(revision.publication_status) : '（没有版本对象）' }}
-                    <span class="wk-note-inline">
-                      历史版本只带它自己记录的状态。把当前状态贴到历史版本上，等于用新事实改写历史的读取结果。
-                    </span>
-                  </dd>
-                  <dt>业务键人工确认</dt>
-                  <dd>{{ statusLabel(entry?.confirmation) }}</dd>
-                </dl>
-
-                <details v-if="entry?.business_key" class="wk-folds">
-                  <summary>业务键原值（不做归一展示）</summary>
-                  <dl class="wk-kv">
-                    <dt>space_id</dt><dd>{{ entry.business_key.space_id }}</dd>
-                    <dt>namespace</dt><dd>{{ entry.business_key.namespace }}</dd>
-                    <dt>entry_type</dt><dd>{{ entry.business_key.entry_type }}</dd>
-                    <dt>key_part</dt><dd class="wk-mono">{{ prettyJson(entry.business_key.key_part) }}</dd>
-                    <dt>confirmation</dt><dd>{{ statusLabel(entry.business_key.confirmation) }}</dd>
-                  </dl>
-                </details>
-              </section>
-
-              <!-- 正文 -->
-              <section class="wk-card" data-testid="evidence-card">
-                <h2 class="wk-card-title">
-                  来源证据<span class="wk-card-note">定位逐项给出；不可解析时写"定位不可用"</span>
-                </h2>
-
-                <p v-if="partErrors.provenance" class="wk-error-note" data-testid="provenance-error">
-                  证据与轨迹读取失败（错误码 {{ partErrors.provenance.errorCode || 'HTTP_ERROR' }}）：
-                  {{ partErrors.provenance.message }}。读取失败<strong>不等于</strong>「没有证据」。
-                  <template v-if="detail?.provenance_summary">
-                    下面是词条详情接口顺带返回的摘要，口径相同但覆盖面更小。
+                  <template v-if="provenanceSummary">
+                    <div class="wk-summary-grid">
+                      <div class="wk-summary-cell">
+                        <span class="wk-summary-k">证据引用</span>
+                        <strong class="wk-summary-v tabular-mono">{{ provenanceSummary.evidence_ref_count }}</strong>
+                      </div>
+                      <div class="wk-summary-cell">
+                        <span class="wk-summary-k">来源运行</span>
+                        <strong class="wk-summary-v tabular-mono">{{ provenanceSummary.run_count }}</strong>
+                      </div>
+                      <div class="wk-summary-cell">
+                        <span class="wk-summary-k">事件 / 错误</span>
+                        <strong class="wk-summary-v tabular-mono">{{ provenanceSummary.event_count }} / {{ provenanceSummary.error_count }}</strong>
+                      </div>
+                      <div class="wk-summary-cell">
+                        <span class="wk-summary-k">溯源完整性</span>
+                        <strong class="wk-summary-v">{{ provenanceSummary.provenance_complete ? '完整' : '不完整' }}</strong>
+                      </div>
+                    </div>
+                    <dl class="wk-kv">
+                      <dt>来源有效性分布</dt>
+                      <dd class="wk-mono">{{ prettyJson(provenanceSummary.source_validity) }}</dd>
+                    </dl>
                   </template>
-                </p>
 
-                <template v-if="provenanceSummary">
-                  <dl class="wk-kv">
-                    <dt>证据引用数</dt><dd>{{ provenanceSummary.evidence_ref_count }}</dd>
-                    <dt>来源运行数</dt><dd>{{ provenanceSummary.run_count }}</dd>
-                    <dt>事件数 / 错误事件数</dt>
-                    <dd>{{ provenanceSummary.event_count }} / {{ provenanceSummary.error_count }}</dd>
-                    <dt>来源有效性分布</dt>
-                    <dd class="wk-mono">{{ prettyJson(provenanceSummary.source_validity) }}</dd>
-                    <dt>溯源完整性</dt>
-                    <dd>
-                      {{ provenanceSummary.provenance_complete ? '完整' : '不完整（见下方声明）' }}
-                    </dd>
-                  </dl>
-                </template>
+                  <p v-if="provenanceMeta?.truncated" class="wk-warn wk-warn-tight" data-testid="evidence-truncated">
+                    证据引用<strong>已截断</strong>（超过单次可返回的条数上限）：这不是「只有这些」，
+                    请按版本或范围缩小后再查。
+                  </p>
+                  <p v-else-if="provenanceMeta?.hasMore" class="wk-warn wk-warn-tight">
+                    事件<strong>还有后续</strong>（本页只是前一批，可以继续翻页）。这与「已截断」不是同一件事。
+                  </p>
 
-                <p v-if="provenanceMeta?.truncated" class="wk-warn wk-warn-tight" data-testid="evidence-truncated">
-                  证据引用<strong>已截断</strong>（超过单次可返回的条数上限）：这不是「只有这些」，
-                  请按版本或范围缩小后再查。
-                </p>
-                <p v-else-if="provenanceMeta?.hasMore" class="wk-warn wk-warn-tight">
-                  事件<strong>还有后续</strong>（本页只是前一批，可以继续翻页）。这与「已截断」不是同一件事。
-                </p>
+                  <p v-if="!evidenceList.length && !partErrors.provenance" class="wk-note" data-testid="evidence-empty">
+                    这次返回的证据清单是空的。它和「读取失败」是两件事：上面没有失败提示，所以这里确实是「没有」。
+                  </p>
 
-                <p v-if="!evidenceList.length && !partErrors.provenance" class="wk-note" data-testid="evidence-empty">
-                  这次返回的证据清单是空的。它和「读取失败」是两件事：上面没有失败提示，所以这里确实是「没有」。
-                </p>
-
-                <ul v-else class="wk-list">
-                  <li
-                    v-for="item in evidenceList"
-                    :id="`wk-evidence-${item.evidence_ref_id}`"
-                    :key="item.evidence_ref_id"
-                    class="wk-list-item"
-                    tabindex="-1"
-                  >
-                    <p class="wk-list-head">
-                      <span class="wk-ev-kind">{{ text(item.source_kind) }}</span>
-                      <span class="wk-list-sub">
-                        有效性 {{ statusLabel(item.source_validity) }}
-                        <template v-if="!item.supported"> · 未支持的类型（原值保留）</template>
-                      </span>
-                    </p>
-                    <p class="wk-note">
-                      来源 <span class="wk-mono">{{ text(item.source_ref) }}</span>
-                    </p>
-                    <p class="wk-note">定位：{{ locatorText(item) }}</p>
-                    <div v-if="item.excerpt" class="wk-quote wk-md wk-md-quote" v-html="renderMarkdown(item.excerpt)" />
-                    <p v-else-if="item.excerpt_withheld" class="wk-note">
-                      原文被授权策略扣留：<strong>有</strong>原文，但这一次不给。这与「没有可引用原文」是两件事。
-                    </p>
-                    <p v-else class="wk-note">
-                      没有可引用的原文（服务端标注 <code class="wk-code">excerpt_available=false</code>）。
-                    </p>
-                    <p v-if="item.provenance_incomplete?.applies" class="wk-warn wk-warn-tight">
-                      这条引用的溯源不完整，详见下方「声明与提示」里的说明。
-                    </p>
-                    <!-- 技术信息收进折叠区：引用 id、来源版本 JSON、两个哈希。
-                         这些是给排查用的，不该占在正文主流程里（原来是一大坨 JSON 摊在句子里）。 -->
-                    <details class="wk-ev-tech">
-                      <summary>技术信息（引用 id / 来源版本 / 哈希）</summary>
-                      <dl class="wk-kv">
-                        <dt>引用 id</dt>
-                        <dd class="wk-mono">{{ item.evidence_ref_id }}</dd>
-                        <dt>内容摘要</dt>
-                        <dd class="wk-mono">{{ item.content_sha256 || '（字段缺失）' }}</dd>
-                        <dt>指纹</dt>
-                        <dd class="wk-mono">{{ item.fingerprint || '（字段缺失）' }}</dd>
-                        <template v-if="item.source_version">
-                          <dt>来源版本</dt>
-                          <dd class="wk-mono">{{ prettyJson(item.source_version) }}</dd>
-                        </template>
-                      </dl>
-                    </details>
-                  </li>
-                </ul>
+                  <div v-else class="wk-evidence-cards">
+                    <WikiSourceCard
+                      v-for="(item, index) in visibleEvidenceList"
+                      :key="item.evidence_ref_id"
+                      :item="item"
+                      :first="index === 0"
+                      :anchor-id="`wk-evidence-${item.evidence_ref_id}`"
+                      :highlighted="highlightedEvidenceId === item.evidence_ref_id"
+                      show-technical
+                    />
+                    <button
+                      v-if="hiddenEvidenceCount > 0 || (evidenceExpanded && evidenceList.length > INITIAL_EVIDENCE_VISIBLE)"
+                      type="button"
+                      class="wk-btn wk-btn-ghost wk-evidence-toggle"
+                      data-testid="toggle-all-evidence"
+                      @click="evidenceExpanded = !evidenceExpanded"
+                    >
+                      {{ evidenceExpanded ? `收起至前 ${INITIAL_EVIDENCE_VISIBLE} 条证据` : `展开其余 ${hiddenEvidenceCount} 条来源证据（共 ${evidenceList.length} 条）` }}
+                    </button>
+                  </div>
+                </div>
               </section>
 
               <!-- 运行轨迹 -->
-              <section class="wk-card" data-testid="runs-card">
-                <h2 class="wk-card-title">
-                  运行轨迹<span class="wk-card-note">错误摘要必须能直接读到，不藏在展开里</span>
-                </h2>
+              <section class="wk-card wk-tier-archive" data-testid="runs-card">
+                <header class="wk-card-band is-archive">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-archive" aria-hidden="true"><WikiIcon name="kind-run" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>运行轨迹</span>
+                        <span class="wk-role-pill is-archive">执行轨迹</span>
+                        <span class="wk-count-pill tabular-mono">{{ runs.length }}</span>
+                      </h2>
+                      <span class="wk-card-note">错误摘要必须能直接读到，不藏在展开里</span>
+                    </div>
+                  </div>
+                </header>
+                <div class="wk-card-inner">
+                  <p v-if="eventsUnavailable" class="wk-warn" data-testid="events-unavailable">
+                    轨迹事件<strong>读取失败</strong>：这里<strong>不</strong>显示成「没有事件」，
+                    因为「读不到」与「确实没有」是两件事。
+                  </p>
 
-                <p v-if="eventsUnavailable" class="wk-warn" data-testid="events-unavailable">
-                  轨迹事件<strong>读取失败</strong>：这里<strong>不</strong>显示成「没有事件」，
-                  因为「读不到」与「确实没有」是两件事。
-                </p>
+                  <h3 class="wk-sub-title">相关运行（{{ runs.length }} 条）</h3>
+                  <p v-if="!runs.length && !partErrors.provenance" class="wk-note">
+                    本次返回的运行列表为空（确实没有关联运行，而不是读不到）。
+                  </p>
+                  <ul v-else class="wk-list">
+                    <li v-for="run in runs" :key="run.run_id" class="wk-list-item">
+                      <p class="wk-list-head">
+                        <span class="wk-mono">{{ run.run_id }}</span>
+                        <span class="wk-run-meta-pill tabular-mono">
+                          {{ text(run.route) }} · {{ text(run.status) }}
+                          <template v-if="run.elapsed_ms != null"> · {{ Math.round(run.elapsed_ms) }} ms</template>
+                        </span>
+                      </p>
+                      <p class="wk-note">问题：{{ text(run.question) }}</p>
+                      <p class="wk-note">
+                        开始 {{ whenText(run.started_at) || '（字段缺失）' }} ·
+                        结束 {{ whenText(run.ended_at) || '（字段缺失）' }} ·
+                        事件 {{ run.event_count ?? '（字段缺失）' }} 条
+                      </p>
+                      <!-- 错误摘要三种形状分开显示；有错误时权重不低（加粗 + 文字标记） -->
+                      <p
+                        class="wk-errline"
+                        :class="{
+                          'is-error': errorSummaryOf(run).kind === 'error',
+                          'is-none': errorSummaryOf(run).kind === 'none',
+                          'is-missing': errorSummaryOf(run).kind === 'unavailable' || errorSummaryOf(run).kind === 'missing',
+                        }"
+                        data-testid="run-error-summary"
+                      >
+                        错误摘要（{{ errorSummaryOf(run).kind }}）：{{ errorSummaryOf(run).text }}
+                      </p>
+                      <p v-if="run.event_types?.length" class="wk-note wk-mono">
+                        事件类型：{{ run.event_types.join(' → ') }}
+                      </p>
+                    </li>
+                  </ul>
 
-                <h3 class="wk-sub-title">相关运行（{{ runs.length }} 条）</h3>
-                <p v-if="!runs.length && !partErrors.provenance" class="wk-note">
-                  本次返回的运行列表为空（确实没有关联运行，而不是读不到）。
-                </p>
-                <ul v-else class="wk-list">
-                  <li v-for="run in runs" :key="run.run_id" class="wk-list-item">
-                    <p class="wk-list-head">
-                      <span class="wk-mono">{{ run.run_id }}</span>
-                      <span class="wk-list-sub">
-                        {{ text(run.route) }} · {{ text(run.status) }}
-                        <template v-if="run.elapsed_ms != null"> · {{ Math.round(run.elapsed_ms) }} ms</template>
-                      </span>
-                    </p>
-                    <p class="wk-note">问题：{{ text(run.question) }}</p>
-                    <p class="wk-note">
-                      开始 {{ whenText(run.started_at) || '（字段缺失）' }} ·
-                      结束 {{ whenText(run.ended_at) || '（字段缺失）' }} ·
-                      事件 {{ run.event_count ?? '（字段缺失）' }} 条
-                    </p>
-                    <!-- 错误摘要三种形状分开显示；有错误时权重不低（加粗 + 文字标记） -->
-                    <p
-                      class="wk-errline"
-                      :class="{
-                        'is-error': errorSummaryOf(run).kind === 'error',
-                        'is-none': errorSummaryOf(run).kind === 'none',
-                        'is-missing': errorSummaryOf(run).kind === 'unavailable' || errorSummaryOf(run).kind === 'missing',
-                      }"
-                      data-testid="run-error-summary"
+                  <h3 class="wk-sub-title">事件时间线（{{ events.length }} 条，按真实时间顺序）</h3>
+                  <p v-if="!events.length" class="wk-note">
+                    {{ eventsUnavailable ? '事件列表为空是因为读取失败（见上方提示）。' : '没有可见事件（visibility != visible 的事件按契约不返回）。' }}
+                  </p>
+                  <ol v-else class="wk-timeline">
+                    <li
+                      v-for="event in events"
+                      :key="event.event_id"
+                      class="wk-event"
+                      :class="{ 'is-error': eventIsError(event) }"
                     >
-                      错误摘要（{{ errorSummaryOf(run).kind }}）：{{ errorSummaryOf(run).text }}
-                    </p>
-                    <p v-if="run.event_types?.length" class="wk-note wk-mono">
-                      事件类型：{{ run.event_types.join(' → ') }}
-                    </p>
-                  </li>
-                </ul>
-
-                <h3 class="wk-sub-title">事件时间线（{{ events.length }} 条，按真实时间顺序）</h3>
-                <p v-if="!events.length" class="wk-note">
-                  {{ eventsUnavailable ? '事件列表为空是因为读取失败（见上方提示）。' : '没有可见事件（visibility != visible 的事件按契约不返回）。' }}
-                </p>
-                <ol v-else class="wk-timeline">
-                  <li
-                    v-for="event in events"
-                    :key="event.event_id"
-                    class="wk-event"
-                    :class="{ 'is-error': eventIsError(event) }"
-                  >
-                    <span class="wk-event-mark" aria-hidden="true">{{ eventIsError(event) ? '!' : '·' }}</span>
-                    <span class="wk-event-body">
-                      <span class="wk-event-type">{{ event.event_type }}</span>
-                      <span class="wk-event-meta">
-                        {{ text(event.status) }} · {{ text(event.agent_name) }}
-                        <template v-if="event.tool_name"> · 工具 {{ event.tool_name }}</template>
-                        · {{ whenText(event.started_at) || '（无时间）' }}
-                        <template v-if="event.duration_ms != null"> · {{ Math.round(event.duration_ms) }} ms</template>
+                      <span class="wk-event-mark" aria-hidden="true">{{ eventIsError(event) ? '!' : '·' }}</span>
+                      <span class="wk-event-body">
+                        <span class="wk-event-type">{{ event.event_type }}</span>
+                        <span class="wk-event-meta">
+                          {{ text(event.status) }} · {{ text(event.agent_name) }}
+                          <template v-if="event.tool_name"> · 工具 {{ event.tool_name }}</template>
+                          · {{ whenText(event.started_at) || '（无时间）' }}
+                          <template v-if="event.duration_ms != null"> · {{ Math.round(event.duration_ms) }} ms</template>
+                        </span>
+                        <span v-if="event.error_code" class="wk-event-error">错误码 {{ event.error_code }}</span>
                       </span>
-                      <span v-if="event.error_code" class="wk-event-error">错误码 {{ event.error_code }}</span>
-                    </span>
-                  </li>
-                </ol>
+                    </li>
+                  </ol>
+                </div>
               </section>
 
               <!-- 复核记录 -->
-              <section class="wk-card" data-testid="reviews-card">
-                <h2 class="wk-card-title">
-                  复核记录<span class="wk-card-note">只追加、不改删</span>
-                </h2>
-                <p v-if="!reviewEvents.length" class="wk-note">
-                  本版本没有复核记录（<code class="wk-code">review_events: []</code>）。
-                  没有任何复核记录的版本不能发布（服务端会以 WIKI_REVIEW_REQUIRED 拒绝）。
-                </p>
-                <ul v-else class="wk-list">
-                  <li v-for="event in reviewEvents" :key="event.review_event_id" class="wk-list-item">
-                    <p class="wk-list-head">
-                      {{ text(event.action) }}
-                      <span class="wk-list-sub">
-                        {{ text(event.actor?.user_id) }} · {{ whenText(event.at) || '（无时间）' }}
-                      </span>
-                    </p>
-                    <p v-if="event.verdict?.assertion" class="wk-note">
-                      裁决：{{ statusLabel(event.verdict.assertion) }}
-                    </p>
-                    <p v-if="event.note" class="wk-note">备注：{{ event.note }}</p>
-                    <p v-if="event.conflicted_assertions?.length" class="wk-note">
-                      冲突主张：<span class="wk-mono">{{ event.conflicted_assertions.join('、') }}</span>
-                    </p>
-                  </li>
-                </ul>
+              <section class="wk-card wk-tier-archive" data-testid="reviews-card">
+                <header class="wk-card-band is-archive">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-archive" aria-hidden="true"><WikiIcon name="publication-in-review" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>复核记录</span>
+                        <span class="wk-role-pill is-archive">追加审计</span>
+                        <span class="wk-count-pill tabular-mono">{{ reviewEvents.length }}</span>
+                      </h2>
+                      <span class="wk-card-note">只追加、不改删</span>
+                    </div>
+                  </div>
+                </header>
+                <div class="wk-card-inner">
+                  <p v-if="!reviewEvents.length" class="wk-note">
+                    本版本没有复核记录（<code class="wk-code">review_events: []</code>）。
+                    没有任何复核记录的版本不能发布（服务端会以 WIKI_REVIEW_REQUIRED 拒绝）。
+                  </p>
+                  <ul v-else class="wk-list">
+                    <li v-for="event in reviewEvents" :key="event.review_event_id" class="wk-list-item">
+                      <p class="wk-list-head">
+                        <span class="wk-status-pill" :class="`tone-${reviewActionTone(event.action)}`">
+                          {{ reviewActionText(event.action) }}
+                        </span>
+                        <span class="wk-list-sub tabular-mono">
+                          {{ text(event.actor?.user_id) }} · {{ whenText(event.at) || '（无时间）' }}
+                        </span>
+                      </p>
+                      <p v-if="event.verdict?.assertion" class="wk-note">
+                        裁决：{{ statusLabel(event.verdict.assertion) }}
+                      </p>
+                      <p v-if="event.note" class="wk-note">备注：{{ event.note }}</p>
+                      <p v-if="event.conflicted_assertions?.length" class="wk-note">
+                        冲突主张：<span class="wk-mono">{{ event.conflicted_assertions.join('、') }}</span>
+                      </p>
+                    </li>
+                  </ul>
+                </div>
               </section>
 
               <!-- 声明与提示：provenance_incomplete / warnings / 授权与演示属性 -->
-              <section class="wk-card" data-testid="notice-card">
-                <h2 class="wk-card-title">声明与提示<span class="wk-card-note">缺失要可见</span></h2>
-
-                <template v-if="provenanceSummary?.provenance_incomplete">
-                  <p
-                    class="wk-warn"
-                    :class="{ 'wk-warn-tight': !provenanceSummary.provenance_incomplete.applies }"
-                    data-testid="provenance-incomplete"
-                  >
-                    溯源完整性：{{ provenanceSummary.provenance_incomplete.applies ? '不完整' : '本次投影不适用' }}<template
-                      v-if="provenanceSummary.provenance_incomplete.applies"
-                    >。缺失字段 <span class="wk-mono">{{ (provenanceSummary.provenance_incomplete.missing_fields || []).join('、') || '（未列出）' }}</span>
-                      · 理由码 <span class="wk-mono">{{ text(provenanceSummary.provenance_incomplete.reason_code) }}</span>
-                      · 检出时间 {{ whenText(provenanceSummary.provenance_incomplete.detected_at) || '（字段缺失）' }}
-                    </template>
-                    <template v-else>。缺失的字段不会被推测补全。</template>
+              <section class="wk-card wk-tier-boundary" data-testid="notice-card">
+                <header class="wk-card-band is-boundary">
+                  <div class="wk-band-left">
+                    <span class="wk-mod-ico is-boundary" aria-hidden="true"><AppIcon name="alert" :size="16" /></span>
+                    <div class="wk-band-copy">
+                      <h2 class="wk-card-title">
+                        <span>声明与提示</span>
+                        <span class="wk-role-pill is-boundary">边界声明</span>
+                      </h2>
+                      <span class="wk-card-note">缺失要可见</span>
+                    </div>
+                  </div>
+                </header>
+                <div class="wk-card-inner">
+                  <template v-if="provenanceSummary?.provenance_incomplete">
+                    <p
+                      class="wk-warn"
+                      :class="{ 'wk-warn-tight': !provenanceSummary.provenance_incomplete.applies }"
+                      data-testid="provenance-incomplete"
+                    >
+                      溯源完整性：{{ provenanceSummary.provenance_incomplete.applies ? '不完整' : '本次投影不适用' }}<template
+                        v-if="provenanceSummary.provenance_incomplete.applies"
+                      >。缺失字段 <span class="wk-mono">{{ (provenanceSummary.provenance_incomplete.missing_fields || []).join('、') || '（未列出）' }}</span>
+                        · 理由码 <span class="wk-mono">{{ text(provenanceSummary.provenance_incomplete.reason_code) }}</span>
+                        · 检出时间 {{ whenText(provenanceSummary.provenance_incomplete.detected_at) || '（字段缺失）' }}
+                      </template>
+                      <template v-else>。缺失的字段不会被推测补全。</template>
+                    </p>
+                  </template>
+                  <p v-else class="wk-note">
+                    服务端没有给出溯源完整性这一段，所以本页不判断它是「完整」还是「缺失」。
                   </p>
-                </template>
-                <p v-else class="wk-note">
-                  服务端没有给出溯源完整性这一段，所以本页不判断它是「完整」还是「缺失」。
-                </p>
 
-                <ul v-if="provenanceMeta?.warnings?.length" class="wk-warn-list">
-                  <li v-for="code in provenanceMeta.warnings" :key="code">
-                    {{ WARNING_TEXT[code] || `服务端提示：${code}` }}
-                  </li>
-                </ul>
+                  <ul v-if="provenanceMeta?.warnings?.length" class="wk-warn-list">
+                    <li v-for="code in provenanceMeta.warnings" :key="code">
+                      {{ WARNING_TEXT[code] || `服务端提示：${code}` }}
+                    </li>
+                  </ul>
 
-                <p class="wk-note">
-                  权限口径：本页所有读取都走同一份授权投影，「看不到」不等于「不存在」。
-                  <template v-if="provenanceMeta?.truncated">证据引用已因上限截断，上方已标明。</template>
-                  <template v-else>分页、邻域、轨迹的「还有后续」与「已截断」分别标注在各自区块里。</template>
-                </p>
-                <p v-if="entry?.demo_data" class="wk-warn" data-testid="demo-notice">
-                  本库数据是<strong>合成演示数据</strong>，不代表真实工厂数据、真实审批或独立准确率结论。
-                </p>
-                <p class="wk-note">
-                  词条自报的可见关系数：{{ entry?.relation_counts?.visible ?? '（字段缺失）' }}
-                  （统计口径 {{ entry?.relation_counts?.scope ?? '（缺失）' }}；
-                  该词条层面是否被截断：{{ entry?.relation_counts?.truncated == null ? '（字段缺失）' : entry.relation_counts.truncated ? '是' : '否' }}）。
-                  它和本页上面「邻域已加载数」不是同一个口径。
-                </p>
-                <p class="wk-note">
-                  版本数 {{ entry?.revision_count ?? '（字段缺失）' }} ·
-                  证据引用数 {{ entry?.evidence_ref_count ?? '（字段缺失）' }} ·
-                  最后更新 {{ whenText(entry?.updated_at) || '（字段缺失）' }}
-                </p>
+                  <p class="wk-note">
+                    权限口径：本页所有读取都走同一份授权投影，「看不到」不等于「不存在」。
+                    <template v-if="provenanceMeta?.truncated">证据引用已因上限截断，上方已标明。</template>
+                    <template v-else>分页、邻域、轨迹的「还有后续」与「已截断」分别标注在各自区块里。</template>
+                  </p>
+                  <p v-if="entry?.demo_data" class="wk-warn" data-testid="demo-notice">
+                    本库数据是<strong>合成演示数据</strong>，不代表真实工厂数据、真实审批或独立准确率结论。
+                  </p>
+                  <p class="wk-note">
+                    词条自报的可见关系数：{{ entry?.relation_counts?.visible ?? '（字段缺失）' }}
+                    （统计口径 {{ entry?.relation_counts?.scope ?? '（缺失）' }}；
+                    该词条层面是否被截断：{{ entry?.relation_counts?.truncated == null ? '（字段缺失）' : entry.relation_counts.truncated ? '是' : '否' }}）。
+                    它和本页上面「邻域已加载数」不是同一个口径。
+                  </p>
+                  <p class="wk-note">
+                    版本数 {{ entry?.revision_count ?? '（字段缺失）' }} ·
+                    证据引用数 {{ entry?.evidence_ref_count ?? '（字段缺失）' }} ·
+                    最后更新 {{ whenText(entry?.updated_at) || '（字段缺失）' }}
+                  </p>
+                </div>
               </section>
               </aside>
             </section>
@@ -1121,8 +1693,50 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-head-top {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 10px 12px;
   flex-wrap: wrap;
+}
+
+.wk-type-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.wk-type-badge.type-info {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+.wk-type-badge.type-ok {
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+.wk-type-badge.type-warn {
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+.wk-type-badge.type-conflict {
+  background: var(--color-conflict-soft);
+  color: var(--color-conflict);
+}
+.wk-type-badge.type-muted {
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
+}
+.wk-cat-badge {
+  padding: 2px 9px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  font-size: 13.5px;
+  line-height: 1.45;
 }
 
 .wk-title {
@@ -1146,25 +1760,25 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   gap: 8px;
   margin-top: 10px;
 }
-/* 三行：每项占一行，标签在左、取值在右。 */
+/* 顶栏紧凑横向元信息行：节省首屏纵向空间。 */
 .wk-sub {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 12px 0 0 0;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 18px;
+  margin: 8px 0 0 0;
   font-size: 13.5px;
   color: var(--color-text);
 }
 .wk-sub-item {
-  display: flex;
+  display: inline-flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
 }
-/* 标签固定一档宽度，三行的取值左边缘对齐。 */
 .wk-sub-key {
   flex: 0 0 auto;
-  min-width: 2.4em;
   font-size: 13.5px;
   font-weight: 500;
   color: var(--color-muted);
@@ -1179,7 +1793,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-tag {
   display: inline-block;
   padding: 1px 9px;
-  border: 1px solid rgba(29, 78, 216, 0.16);
+  border: 0;
   border-radius: 999px;
   background: var(--color-info-soft);
   color: var(--color-info);
@@ -1192,9 +1806,99 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px 12px;
   flex-wrap: wrap;
-  margin-top: 16px;
+  margin-top: 14px;
+}
+
+.wk-tool-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wk-tool-right {
+  margin-left: auto;
+}
+
+/* ── 页内模块快速定位条 ── */
+.wk-sec-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--color-line);
+  background: rgba(248, 250, 252, 0.96);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.wk-sec-nav-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wk-sec-nav-list {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.wk-sec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-panel);
+  color: var(--color-body);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+
+.wk-sec-pill:hover {
+  border-color: var(--color-line-strong);
+  color: var(--color-accent);
+  background: var(--color-panel);
+}
+
+.wk-sec-pill.is-tier-action {
+  border-color: var(--color-line);
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.wk-sec-pill.is-tier-boundary {
+  border-style: dashed;
+  background: var(--color-surface-sunken);
+  color: var(--color-muted);
+}
+
+.wk-sec-pill.is-active {
+  border-color: var(--color-line-strong);
+  background: var(--color-panel);
+  color: var(--color-accent);
+  font-weight: 650;
+  box-shadow: var(--shadow-xs);
+}
+
+.wk-sec-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: inherit;
+  font-size: 13.5px;
 }
 
 .wk-field {
@@ -1230,8 +1934,8 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 
 .wk-select:focus-visible {
   outline: none;
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px var(--color-accent-soft);
+  border-color: var(--color-line-strong);
+  box-shadow: var(--shadow-card);
 }
 
 .wk-btn {
@@ -1274,8 +1978,8 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   font-weight: 500;
 }
 .wk-btn-ghost:hover:not(:disabled) {
-  border-color: var(--color-accent);
-  background: var(--color-accent-soft);
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-subtle);
   color: var(--color-accent);
 }
 
@@ -1333,34 +2037,379 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 16px 18px;
+  padding: 0;
   background: var(--color-panel);
   border: 1px solid var(--color-line);
   border-radius: 14px;
   box-shadow: var(--shadow-card);
+  scroll-margin-top: 12px;
 }
 
 .wk-card-error {
-  border-color: rgba(190, 18, 60, 0.34);
+  gap: 10px;
+  padding: 16px 18px;
+  border-color: var(--color-line);
+}
+
+/* 四档功能表面：全部保持纯白/中性细线，无彩色外框 */
+.wk-tier-reading {
+  background: var(--color-panel);
+  border-color: var(--color-line);
+  box-shadow: var(--shadow-card);
+}
+
+.wk-tier-action {
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-card);
+}
+
+.wk-tier-archive {
+  background: var(--color-panel);
+  border-color: var(--color-line);
+  box-shadow: var(--shadow-xs);
+}
+
+.wk-tier-boundary {
+  background: var(--color-surface-sunken);
+  border: 1px dashed var(--color-line-strong);
+  box-shadow: none;
+}
+
+.wk-card-band {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--color-line);
+  border-radius: 13px 13px 0 0;
+  background: var(--color-panel);
+}
+
+.wk-card-band.is-action {
+  background: var(--color-panel);
+  border-bottom-color: var(--color-line);
+}
+
+.wk-card-band.is-archive {
+  background: var(--color-surface-subtle);
+}
+
+.wk-card-band.is-boundary {
+  background: rgba(15, 23, 42, 0.04);
+  border-bottom-style: dashed;
+}
+
+.wk-card-band.is-compact {
+  padding: 9px 14px;
+}
+
+.wk-band-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wk-band-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wk-mod-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 0;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.wk-mod-ico.is-reading {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.wk-mod-ico.is-ok {
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+
+.wk-mod-ico.is-action {
+  background: var(--color-info-soft);
+  color: var(--color-accent);
+}
+
+.wk-mod-ico.is-archive {
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  color: var(--color-body);
+}
+
+.wk-mod-ico.is-boundary {
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  color: var(--color-muted);
+}
+
+.wk-card-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.wk-card-inner.is-compact {
+  padding: 11px 14px;
 }
 
 .wk-card-title {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--color-text);
   letter-spacing: -0.01em;
+}
+
+.wk-role-pill {
+  padding: 1px 8px;
+  border-radius: 6px;
+  border: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.wk-role-pill.is-reading {
+  background: var(--color-surface-subtle);
+  color: var(--color-body);
+}
+
+.wk-role-pill.is-action {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.wk-role-pill.is-warn {
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+
+.wk-role-pill.is-archive {
+  background: var(--color-panel);
+  color: var(--color-muted);
+}
+
+.wk-role-pill.is-boundary {
+  background: var(--color-panel);
+  color: var(--color-muted);
+}
+
+.wk-count-pill {
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-body);
+  font-size: 13.5px;
+  font-weight: 600;
 }
 
 .wk-card-note {
   font-size: 13.5px;
   font-weight: 400;
   color: var(--color-muted);
+  line-height: 1.5;
+}
+
+.wk-meta-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+
+.wk-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  font-size: 13.5px;
+  color: var(--color-body);
+}
+
+.wk-meta-k {
+  font-weight: 600;
+  color: var(--color-muted);
+  margin-right: 4px;
+}
+
+.wk-meta-fold {
+  margin-top: 2px;
+  background: var(--color-panel);
+}
+
+.wk-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.wk-status-pill.tone-ok {
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+
+.wk-status-pill.tone-info {
+  background: var(--color-info-soft);
+  color: var(--color-info);
+}
+
+.wk-status-pill.tone-warn {
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+
+.wk-status-pill.tone-danger {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.wk-status-pill.tone-muted {
+  background: var(--color-surface-sunken);
+  color: var(--color-body);
+}
+
+.wk-dim-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wk-dim-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+
+.wk-dim-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-body);
+}
+
+.wk-kv.wk-kv-extra {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--color-line);
+}
+.wk-kv.wk-kv-extra dt {
+  margin-top: 6px;
+  font-weight: 600;
+}
+.wk-kv.wk-kv-extra dt:first-child {
+  margin-top: 0;
+}
+.wk-kv.wk-kv-extra dd {
+  line-height: 1.65;
+}
+
+.wk-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wk-summary-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 11px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-surface-subtle);
+}
+
+.wk-summary-k {
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+
+.wk-summary-v {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--color-text);
+}
+
+.wk-rel-pill {
+  padding: 1px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--color-info-soft);
+  color: var(--color-info);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.wk-sub-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+
+.wk-run-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 2px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface-subtle);
+  color: var(--color-body);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.wk-evidence-toggle {
+  align-self: stretch;
+  text-align: center;
+  margin-top: 4px;
 }
 
 .wk-sub-title {
@@ -1396,18 +2445,16 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-error-note {
   margin: 0 0 12px;
   padding: 9px 12px;
-  border: 1px solid rgba(190, 18, 60, 0.22);
-  border-left: 2px solid var(--color-danger);
+  border: 0;
   border-radius: 10px;
   background: var(--color-danger-soft);
-  color: var(--color-text);
+  color: var(--color-danger);
 }
 
 .wk-warn {
   margin: 0 0 12px;
   padding: 9px 12px;
-  border: 1px solid rgba(180, 83, 9, 0.22);
-  border-left: 2px solid var(--color-warn);
+  border: 0;
   border-radius: 10px;
   background: var(--color-warn-soft);
   color: var(--color-text);
@@ -1577,11 +2624,128 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
   font-weight: 700;
 }
 
-/* 正文里的引用编号 [1]（与下方 citations 是同一套编号）：只上色，不做成链接，
-   因为它不是锚点（hash 路由下锚点会跳到不存在的路由，本页已经踩过）。 */
+/* 正文里的引用编号 [1]（与下方 citations 是同一套编号）：通过事件委托触发悬停摘录与点击定位，
+   不使用 # 锚点（避免 hash 路由跳走）。 */
 .wk-md :deep(.wkm-marker) {
   color: var(--color-accent);
   font-variant-numeric: tabular-nums;
+}
+.wk-md :deep(.wkm-marker.is-interactive) {
+  display: inline-block;
+  padding: 0 3px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.wk-md :deep(.wkm-marker.is-interactive:hover),
+.wk-md :deep(.wkm-marker.is-interactive:focus-visible) {
+  background: var(--color-info-soft);
+  text-decoration: underline;
+  outline: 2px solid var(--color-ring);
+  outline-offset: 1px;
+}
+.wk-cite-pop {
+  position: fixed;
+  z-index: 60;
+  width: min(340px, calc(100vw - 24px));
+  padding: 11px 13px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.wk-cite-pop-head {
+  margin: 0 0 4px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.wk-cite-pop-head strong {
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+}
+.wk-cite-pop-body {
+  margin: 0;
+  color: var(--color-body);
+  white-space: pre-line;
+}
+.wk-cite-pop-foot {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  color: var(--color-muted);
+}
+.wk-locate-btn {
+  margin-left: 6px;
+  padding: 2px 9px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-panel);
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.wk-locate-btn:hover {
+  border-color: var(--color-line-strong);
+  background: var(--color-surface-subtle);
+}
+.wk-evidence-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wk-view-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-surface-subtle);
+}
+.wk-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-body);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+.wk-view-tab[aria-selected='true'] {
+  background: var(--color-panel);
+  border-color: var(--color-line-strong);
+  color: var(--color-accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+.wk-tab-count {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--color-info-soft);
+  color: var(--color-accent);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+.wk-relations-stage {
+  max-width: 1240px;
+  margin: 0 auto;
+}
+.wk-card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 
 .wk-cite-list {
@@ -1597,18 +2761,17 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 .wk-cite-btn {
   margin-right: 5px;
   padding: 1px 7px;
-  border: 1px solid rgba(29, 78, 216, 0.28);
+  border: 0;
   border-radius: 6px;
   background: var(--color-accent-soft);
   color: var(--color-accent);
   font-family: var(--font-mono);
   font-size: 13.5px;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  transition: background 0.15s, color 0.15s;
 }
 .wk-cite-btn:hover {
   background: var(--color-accent);
-  border-color: var(--color-accent);
   color: #ffffff;
 }
 
@@ -1654,8 +2817,8 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 
 /* 被 focusEvidence 定位到的证据：焦点环 + 底色，键盘用户也能看出"跳到哪一条" */
 .wk-list-item:focus-visible {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px var(--color-accent-soft);
+  border-color: var(--color-line-strong);
+  box-shadow: var(--shadow-card);
 }
 
 .wk-list-head {
@@ -1756,31 +2919,54 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-assertion {
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 1px solid var(--color-line);
   border-radius: 12px;
-  background: var(--color-panel);
+  background: var(--color-surface-subtle);
   box-shadow: var(--shadow-xs);
 }
 
 .wk-assertion-head {
-  margin: 0 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.wk-assertion-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wk-assertion-metric {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--color-text);
 }
 
 .wk-assertion-value {
-  margin-left: 8px;
-  font-weight: 400;
-  color: var(--color-body);
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-panel);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text);
 }
 
-/* 错误摘要三种形状：有错误最重（加粗 + 左侧记号），"无错误"最轻，缺失/不可用居中并且不被当成无错误 */
+/* 错误摘要三种形状：用柔和语义底色与字重区分，无彩色边框 */
 .wk-errline {
   margin: 0;
-  padding: 4px 8px;
-  border-left: 3px solid var(--color-line);
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--color-surface-subtle);
   font-size: 13.5px;
   line-height: 1.7;
   color: var(--color-body);
@@ -1788,17 +2974,18 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-errline.is-error {
-  border-left-color: var(--color-danger);
+  background: var(--color-danger-soft);
   color: var(--color-danger);
   font-weight: 600;
 }
 
 .wk-errline.is-none {
-  border-left-color: var(--color-ok);
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
 }
 
 .wk-errline.is-missing {
-  border-left-color: var(--color-warn);
+  background: var(--color-warn-soft);
   color: var(--color-warn);
 }
 
@@ -1881,7 +3068,7 @@ const events = computed<WikiTraceEventSummary[]>(() => provenance.value?.events 
 }
 
 .wk-chip:hover {
-  border-color: var(--color-info);
+  background: rgba(29, 78, 216, 0.14);
 }
 
 .wk-chip:focus-visible {

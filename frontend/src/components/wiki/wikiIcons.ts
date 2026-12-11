@@ -53,10 +53,7 @@ export type WikiIconName =
   | 'zoom-in'
   | 'zoom-out'
   | 'fit'
-  | 'pause'
-  | 'play'
   | 'reload'
-  | 'labels'
   | 'focus'
   // 通用
   | 'chevron-right'
@@ -64,6 +61,9 @@ export type WikiIconName =
   | 'search'
   | 'close'
   | 'ext-link'
+  | 'diff'
+  | 'ask'
+  | 'edit-doc'
 
 export interface WikiIconDef {
   group: WikiIconGroup
@@ -211,25 +211,10 @@ export const WIKI_ICONS: Record<WikiIconName, WikiIconDef> = {
     label: '恢复视图',
     path: 'M4.4 9.2V4.4h4.8M14.8 4.4h4.8v4.8M19.6 14.8v4.8h-4.8M9.2 19.6H4.4v-4.8',
   },
-  pause: {
-    group: 'view',
-    label: '暂停布局',
-    path: 'M9.2 5.2v13.6M14.8 5.2v13.6',
-  },
-  play: {
-    group: 'view',
-    label: '继续布局',
-    path: 'M8 5.2l10.4 6.8L8 18.8z',
-  },
   reload: {
     group: 'view',
     label: '重新加载',
     path: 'M19.4 12a7.4 7.4 0 1 1-2.2-5.2M19.8 4.6v4.8h-4.8',
-  },
-  labels: {
-    group: 'view',
-    label: '标题显示',
-    path: 'M4.4 5.6A1.2 1.2 0 0 1 5.6 4.4h6l8 8-7.2 7.2-8-8zM8.4 8.4v.01',
   },
   focus: {
     group: 'view',
@@ -262,6 +247,21 @@ export const WIKI_ICONS: Record<WikiIconName, WikiIconDef> = {
     group: 'ui',
     label: '在新标签打开',
     path: 'M14 4.6h5.4V10M19.4 4.6l-7.2 7.2M17 13.4v5a1.2 1.2 0 0 1-1.2 1.2H5.8a1.2 1.2 0 0 1-1.2-1.2V8.4a1.2 1.2 0 0 1 1.2-1.2h5',
+  },
+  diff: {
+    group: 'ui',
+    label: '版本对比',
+    path: 'M8 5v14M4.8 8.2L8 5l3.2 3.2M16 19V5M12.8 15.8L16 19l3.2-3.2',
+  },
+  ask: {
+    group: 'ui',
+    label: '去对话追问',
+    path: 'M4.5 12h13.5M13 6.5l5.5 5.5-5.5 5.5M5.5 6.5h4M5.5 17.5h4',
+  },
+  'edit-doc': {
+    group: 'ui',
+    label: '修订正文',
+    path: 'M14 4H6a1.5 1.5 0 0 0-1.5 1.5v13A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5V11M11 13l7.5-7.5 2 2L13 15h-2v-2z',
   },
 }
 

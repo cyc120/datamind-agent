@@ -3,7 +3,7 @@ import { WIKI_ICONS, type WikiIconGroup, type WikiIconName } from './wikiIcons'
 /**
  * Wiki 三套状态维度 → 图标与文字：**唯一来源**。
  *
- * 图谱（`WikiForceGraph.vue`）、词条目录、选中详情、图例四处都从这里取，
+ * 关系脉络（`WikiRelationMap.vue`）、词条目录、概览与全文页四处都从这里取，
  * 不允许任何一处再自己拼短语或符号。
  *
  * 契约纪律（`docs/WIKI_DOMAIN.md` §5，冻结）：
@@ -210,12 +210,31 @@ interface WikiNodeSubject {
   entry?: { entry_type?: string | null } | null
 }
 
+export type WikiEntryTypeTone = 'info' | 'ok' | 'warn' | 'conflict' | 'muted'
+
 const ENTRY_TYPE_ICONS = new Map<string, WikiIconName>([
   ['business_entity', 'type-entity'],
   ['metric', 'type-metric'],
   ['norm', 'type-norm'],
   ['conclusion', 'type-conclusion'],
 ])
+
+const ENTRY_TYPE_TONES = new Map<string, WikiEntryTypeTone>([
+  ['business_entity', 'info'],
+  ['metric', 'ok'],
+  ['norm', 'warn'],
+  ['conclusion', 'conflict'],
+])
+
+/** 四类词条复用的全站语义令牌（不引入新色板，必须与图标形状和中文名共同出现）。 */
+export function entryTypeTone(entryType: string | null | undefined): WikiEntryTypeTone {
+  return ENTRY_TYPE_TONES.get(entryType ?? '') ?? 'muted'
+}
+
+export function nodeTypeTone(node: WikiNodeSubject | null | undefined): WikiEntryTypeTone {
+  if (node?.node_kind !== 'entry') return 'muted'
+  return entryTypeTone(node.entry?.entry_type)
+}
 
 export function nodeIcon(node: WikiNodeSubject | null | undefined): WikiIconName {
   if (node?.node_kind === 'entry') {

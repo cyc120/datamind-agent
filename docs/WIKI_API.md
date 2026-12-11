@@ -727,6 +727,22 @@ auth.py:59-63  demo_allowed():
    （需求 §6 第 137 行）。此时 `publication.conflicted_assertions` 必须列出冲突主张 id。
 6. 发布**不改变**主张核验状态与来源有效性状态（三套状态独立，`WIKI_DOMAIN.md` §5.4）。
 
+### 5.15 `POST /v1/wiki/entries/{entry_id}/identity/confirm` —— 确认 `pending` 词条业务键
+
+权限：`reviewer`（或 `admin`）。将 `business_key.confirmation='pending'` 的词条通过人工确认或已批准别名升级为 `confirmed`，并追加一条不可变复核记录（`action='approve_facts'`、`verdict=null`）。
+
+```jsonc
+{ "revision_id": "wrev-…",                 // 必填：本次确认所绑定的词条版本
+  "method": "human_review" | "approved_alias",
+  "entity_type": "part",                   // human_review 必填；approved_alias 可选
+  "canonical_entity_key": "A102",          // human_review 必填
+  "alias": "工序30设备",                    // approved_alias 必填
+  "note": "人工核对设备台账后确认" }
+```
+
+`200` → `{ "entry": {…}, "review_event": {…}, "previous_key_part": "pending:…" }`。
+错误码：`401` / `403 WIKI_PERMISSION_DENIED` / `404 WIKI_ENTRY_NOT_FOUND` / `409 WIKI_VERSION_CONFLICT`（目标业务键已被其他词条占用） / `422 WIKI_REFERENCE_INVALID`。
+
 ---
 
 ## 6. `provenance_incomplete` 的语义（冻结）

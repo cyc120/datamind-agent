@@ -27,7 +27,9 @@ FRONTEND = ROOT / 'frontend'
 WIKI = FRONTEND / 'src' / 'components' / 'wiki'
 ICONS = WIKI / 'wikiIcons.ts'
 STATUS = WIKI / 'wikiStatus.ts'
-GRAPH = WIKI / 'WikiForceGraph.vue'
+RELATION_MAP = WIKI / 'WikiRelationMap.vue'
+WIKI_PAGE = FRONTEND / 'src' / 'views' / 'WikiPage.vue'
+WIKI_ENTRY_PAGE = FRONTEND / 'src' / 'views' / 'WikiEntryPage.vue'
 ICON_VUE = WIKI / 'WikiIcon.vue'
 SPEC = ROOT / 'docs' / 'WIKI_UI_SPEC.md'
 DOMAIN = ROOT / 'docs' / 'WIKI_DOMAIN.md'
@@ -41,7 +43,7 @@ _DRIVER = r"""
 import { WIKI_ICONS, WIKI_ICON_NAMES, iconPath, iconLabel } from %(icons)s;
 import {
   statusMarks, exceptionMarks, nodeMarks, markFor, statusUnknowns, legendMarkItems,
-  nodeKindLabel, nodeIcon, nodeTypeLabel, legendNodeItems, LINE_LEGEND,
+  nodeKindLabel, nodeIcon, nodeTypeLabel, entryTypeTone, nodeTypeTone, legendNodeItems, LINE_LEGEND,
 } from %(status)s;
 
 const out = {};
@@ -112,6 +114,8 @@ const typedNodes = ['business_entity', 'metric', 'norm', 'conclusion']
   .map(entry_type => ({ node_kind: 'entry', entry: { entry_type } }));
 typedNodes.push({ node_kind: 'evidence_ref' }, { node_kind: 'run' });
 out['node type icons'] = typedNodes.map(node => [nodeIcon(node), nodeTypeLabel(node)]);
+out['node type tones'] = typedNodes.map(node => [node.entry?.entry_type ?? node.node_kind, nodeTypeTone(node)]);
+out['unknown entry type tone'] = entryTypeTone('new_type');
 const unknownEntry = { node_kind: 'entry', entry: { entry_type: 'new_type' } };
 out['unknown entry uses generic icon and original type'] = [nodeIcon(unknownEntry), nodeTypeLabel(unknownEntry)];
 out['legend node types'] = legendNodeItems([typedNodes[0], typedNodes[0], typedNodes[4]]);
@@ -219,6 +223,17 @@ class WikiIconSetTests(WikiBehaviourHarness):
         self.assertEqual(self.result('unknown entry uses generic icon and original type'),
                          ['kind-entry', 'new_type'])
 
+    def test_entry_types_map_to_distinct_existing_semantic_tones(self):
+        self.assertEqual(self.result('node type tones'), [
+            ['business_entity', 'info'],
+            ['metric', 'ok'],
+            ['norm', 'warn'],
+            ['conclusion', 'conflict'],
+            ['evidence_ref', 'muted'],
+            ['run', 'muted'],
+        ])
+        self.assertEqual(self.result('unknown entry type tone'), 'muted')
+
 
 class WikiStatusSourceTests(WikiBehaviourHarness):
     """三套状态：逐条返回、不合并、不互相推导、未知取值不吞。"""
@@ -292,92 +307,119 @@ class WikiLegendTests(WikiBehaviourHarness):
 
 
 class WikiGraphInteractionTests(unittest.TestCase):
-    """接线判据：模板里是否真的挂了交互。每条都配一个变异检验证明非空转。"""
+    """方案 C 工作台与三列结构化关系视图接线判据（含防空转变异检验）。"""
 
     def setUp(self):
-        self.source = read(GRAPH)
-        self.code = strip_comments(self.source)
+        self.page_source = read(WIKI_PAGE)
+        self.entry_source = read(WIKI_ENTRY_PAGE)
+        self.map_source = read(RELATION_MAP)
+        self.map_code = strip_comments(self.map_source)
 
-    def test_page_connects_directory_and_canvas_to_preview(self):
-        page = read(FRONTEND / 'src' / 'views' / 'WikiPage.vue')
+    def test_page_connects_directory_overview_and_embedded_reader_without_force_graph(self):
+        for forbidden in ('WikiForceGraph', 'WikiGraphSettings', 'forceLayout', 'WikiPreview'):
+            self.assertNotIn(forbidden, self.page_source, f'WikiPage 仍残留已淘汰的 {forbidden}')
         for component, bindings in {
-            'WikiDirectory': ('@pick="pickResult"', ':query="query"'),
-            'WikiForceGraph': ('@pick-node="pickNode"', '@pick-relation="pickRelation"',
-                              '@focus-search="search?.focus()"'),
-            'WikiPreview': (':node="selectedNode"', ':relation="selectedRelation"',
-                            '@pick-node="pickEndpoint"', '@open="open"'),
+            'WikiDirectory': ('@pick="pickEntry"', ':query="query"'),
+            'WikiOverview': ('@select-entry="pickEntry"', '@ask-about="askInChat"'),
+            'WikiEntryPage': ('@back="openOverview"', '@read="openEntryById"', '@mutated="onEntryMutated"'),
         }.items():
-            tag = re.search(r'<' + component + r'\b[^>]*>', page)
+            tag = re.search(r'<' + component + r'\b[^>]*>', self.page_source)
             self.assertIsNotNone(tag, component)
             for binding in bindings:
                 self.assertIn(binding, tag.group(), component)
 
-    def test_hover_wiring_exists_on_nodes(self):
-        self.assertIn('@pointerenter="onNodePointerEnter', self.code)
-        self.assertIn('@pointerleave="onNodePointerLeave', self.code)
-        self.assertIn('function onNodePointerEnter', self.code)
+    def test_entry_page_wires_relation_map_inline_citations_and_authoring(self):
+        for marker in (
+            'WikiRelationMap',
+            'WikiRevisionEditor',
+            'WikiReviewPublishPanel',
+            'WikiRevisionDiff',
+            'WikiSourceCard',
+            'tab-entry-relations',
+            '@click="onBodyClick"',
+            '@pointerover="onBodyPointerOver"',
+        ):
+            self.assertIn(marker, self.entry_source, marker)
 
-    def test_the_hover_handler_check_is_not_vacuous(self):
-        mutated = self.code.replace('@pointerenter="onNodePointerEnter(node.id, $event)"', '')
-        self.assertNotEqual(mutated, self.code, '变异没有生效')
-        self.assertNotIn('@pointerenter="onNodePointerEnter', mutated)
+    def test_relation_map_renders_three_columns_lateral_unsupported_and_inspector(self):
+        for testid in (
+            'relation-col-upstream',
+            'relation-col-center',
+            'relation-col-downstream',
+            'relation-band-lateral',
+            'relation-band-unsupported',
+            'wiki-relation-inspector',
+            'relation-depth-1',
+            'relation-depth-2',
+        ):
+            self.assertIn(testid, self.map_source, testid)
 
-    def test_edges_are_clickable_through_a_hit_area(self):
-        self.assertIn('class="wg-link-hit"', self.code)
-        self.assertIn('@click.stop="onLinkClick(link.id)"', self.code)
+    def test_relation_map_wiring_check_is_not_vacuous(self):
+        mutated = self.map_source.replace('data-testid="relation-col-upstream"', '')
+        self.assertNotEqual(mutated, self.map_source)
+        self.assertNotIn('data-testid="relation-col-upstream"', mutated)
 
-    def test_edge_selection_in_workbench_does_not_require_a_selected_node(self):
-        body = _function_body(self.code, 'onLinkClick')
-        self.assertIn("emit('pick-relation', relation)", body)
-        before_pick = body.split("emit('pick-relation', relation)", 1)[0]
-        self.assertNotIn('selectedEntryId', before_pick)
-
-    def test_double_click_opens_the_entry(self):
-        self.assertIn('@dblclick.stop="onNodeDoubleClick(node.id)"', self.code)
-        self.assertIn("emit('open-entry'", self.code)
-
-    def test_keyboard_map_is_wired(self):
-        for key in ('ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'):
-            self.assertIn(key, self.code, key)
-        self.assertIn("event.key === 'Escape'", self.code)
-        self.assertIn("event.key === '/'", self.code)
-        self.assertIn("event.key === 'p' || event.key === 'P'", self.code)
-        self.assertIn('@keydown="onGraphKeydown"', self.code)
-
-    def test_direction_keys_move_focus_without_selecting(self):
-        body = _function_body(self.code, 'onGraphKeydown')
-        direction = body.split("event.key === 'Escape'", 1)[0]
-        self.assertIn('focusNode(next)', direction)
-        self.assertNotIn('selectById(', direction)
-
-    def test_direction_traversal_never_jumps_backwards(self):
-        # 锥形过滤：投影必须为正，否则"按右方向键却跳到左上方"
-        self.assertIn('projection <= 0.2', self.code)
-
-    def test_pinch_is_tracked_on_every_pointer_path(self):
-        for handler in ('trackPointerDown', 'trackPointerMove', 'trackPointerUp'):
-            self.assertIn(handler, self.code, handler)
-        # 进入捏合必须取消单指拖拽/平移
-        self.assertIn('function beginPinch', self.code)
-        self.assertIn('dragging.value = null', self.code)
-
-    def test_the_canvas_limits_marks_with_node_marks_not_the_full_list(self):
-        self.assertIn('nodeMarks(data)', self.code)
-        self.assertNotIn('markText', self.code,
-                         '图上标记还是旧的字符拼接；必须渲染图标')
-
-    def test_the_mark_icon_rendering_is_not_vacuous(self):
-        self.assertIn(':d="iconPath(mark.icon)"', self.code)
-        mutated = self.code.replace(':d="iconPath(mark.icon)"', ':d="\'\'"')
-        self.assertNotEqual(mutated, self.code, '变异没有生效')
-
-    def test_no_new_layout_or_fetch_is_triggered_by_hover_or_search(self):
-        # 悬停/搜索相关的函数体里不得出现重排或取数调用
-        for name in ('onNodePointerEnter', 'onLinkPointerEnter', 'onLinkClick', 'toggleLegendLock'):
-            body = _function_body(self.code, name)
+    def test_local_relation_type_filter_triggers_no_network_fetch(self):
+        for name in ('toggleTypeFilter', 'inspectEdge'):
+            body = _function_body(self.map_code, name)
             self.assertTrue(body, f'{name} 未找到')
-            for forbidden in ('reheat(', 'startSimulation(', 'wikiSpaceGraph(', 'listWikiEntries('):
+            for forbidden in ('wikiEntryGraph(', 'fetchNeighborhood(', 'listWikiEntries('):
                 self.assertNotIn(forbidden, body, f'{name} 触发了 {forbidden}')
+
+    def test_legacy_force_graph_files_are_removed(self):
+        for legacy in ('WikiForceGraph.vue', 'WikiGraphSettings.vue', 'forceLayout.ts', 'WikiPreview.vue'):
+            self.assertFalse((WIKI / legacy).exists(), f'旧文件 {legacy} 尚未清理')
+
+    def test_entry_page_has_non_hash_section_jump_nav(self):
+        self.assertIn('data-testid="entry-section-nav"', self.entry_source)
+        self.assertIn('scrollToSection(', self.entry_source)
+        tpl = re.search(r'<template>([\s\S]*?)</template>', self.entry_source)
+        self.assertIsNotNone(tpl)
+        clean_tpl = re.sub(r'<!--[\s\S]*?-->', '', tpl.group(1))
+        self.assertNotRegex(clean_tpl, r'<a\b[^>]*\bhref\s*=\s*["\']#')
+
+    def test_wiki_components_enforce_zero_colored_borders_and_font_floor(self):
+        vue_files = [
+            WIKI_PAGE,
+            WIKI_ENTRY_PAGE,
+            WIKI / 'WikiDirectory.vue',
+            WIKI / 'WikiOverview.vue',
+            WIKI / 'WikiRelationMap.vue',
+            WIKI / 'WikiReviewPublishPanel.vue',
+            WIKI / 'WikiRevisionEditor.vue',
+            WIKI / 'WikiRevisionDiff.vue',
+            WIKI / 'WikiSourceCard.vue',
+            WIKI / 'WikiPageLightbox.vue',
+        ]
+        # 允许原页 PDF 定位框（.paper i / .wlb-box）用强调色描边，其余全部卡片/控件不得有彩色边框
+        bbox_block = re.compile(r'(?:\.paper\s+i|\.wlb-box)\s*\{[^}]*\}')
+        colored_border = re.compile(
+            r'border(?:-(?:top|right|bottom|left))?(?:-color)?\s*:[^;{}]*'
+            r'(?:var\(--color-(?:accent|accent-2|info|ok|warn|danger|conflict)\)|rgba\((?:29|21|180|190|194),)',
+            re.I,
+        )
+        font_size_px = re.compile(r'font-size\s*:\s*(\d+(?:\.\d+)?)px')
+        for path in vue_files:
+            src = read(path)
+            style_match = re.search(r'<style\b[^>]*>([\s\S]*?)</style>', src)
+            self.assertIsNotNone(style_match, f'{path.name} 缺少 <style>')
+            css = strip_comments(style_match.group(1))
+            css_no_bbox = bbox_block.sub('', css)
+            hit = colored_border.search(css_no_bbox)
+            self.assertIsNone(
+                hit,
+                f'{path.name} 出现了彩色边框（要求整个 Wiki 模块仅用纯白与中性细线）：{hit.group(0) if hit else ""}',
+            )
+            too_small = [
+                float(m.group(1))
+                for m in font_size_px.finditer(css)
+                if float(m.group(1)) < 13.5
+            ]
+            self.assertEqual(
+                too_small,
+                [],
+                f'{path.name} 违反 UI_ENTERPRISE_STYLE §1b：存在小于 13.5px 的字号 {too_small}',
+            )
 
 
 def _function_body(source: str, name: str) -> str:
@@ -422,8 +464,8 @@ class WikiSpecDocTests(unittest.TestCase):
         self.assertEqual(undocumented, [], f'代码里有但规范没写的图标：{undocumented}')
 
     def test_the_spec_restates_the_frozen_encoding_rules(self):
-        for clause in ('圆点', '只', '连接数', '不引入新色板', '不靠颜色', '100', '300', '5 秒'):
-            self.assertIn(clause, self.spec, f'规范缺少冻结口径：{clause}')
+        for clause in ('不引入新色板', '不靠颜色', '三套状态', '无向', '未支持关系类型', '100', '300'):
+            self.assertIn(clause, self.spec, f'规范缺少核心口径：{clause}')
 
     def test_the_spec_points_at_the_frozen_sources(self):
         for doc in ('WIKI_DOMAIN.md', 'WIKI_API.md', 'WIKI_KNOWLEDGE_GRAPH_PLAN.md',
@@ -443,8 +485,8 @@ class WikiSpecDocTests(unittest.TestCase):
 
 def _looks_like_icon(names) -> set:
     """只把"看起来像图标名"的标识符当图标名（排除 kebab-case 的文档术语）。"""
-    allowed_prefix = ('assertion-', 'publication-', 'source-', 'kind-', 'type-', 'pane-', 'zoom-', 'chevron-', 'ext-')
-    return {name for name in names if name.startswith(allowed_prefix) or name in ('fit', 'pause', 'play', 'reload', 'labels', 'focus', 'search', 'close')}
+    allowed_prefix = ('assertion-', 'publication-', 'source-', 'kind-', 'type-', 'pane-', 'zoom-', 'chevron-', 'ext-', 'edit-')
+    return {name for name in names if name.startswith(allowed_prefix) or name in ('fit', 'reload', 'focus', 'search', 'close', 'diff', 'ask')}
 
 
 if __name__ == '__main__':

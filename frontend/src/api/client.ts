@@ -66,6 +66,10 @@ import type {
   UploadListParams,
   UploadListResult,
   UploadProvenance,
+  WikiConfirmIdentityInput,
+  WikiConfirmIdentityResult,
+  WikiCreateRevisionInput,
+  WikiCreateRevisionResult,
   WikiEntriesData,
   WikiEntryGraphParams,
   WikiEntryListParams,
@@ -73,7 +77,11 @@ import type {
   WikiGraphData,
   WikiProvenanceData,
   WikiProvenanceParams,
+  WikiPublishRevisionInput,
+  WikiPublishRevisionResult,
   WikiSpaceGraphParams,
+  WikiSubmitReviewInput,
+  WikiSubmitReviewResult,
 } from './types'
 
 // 统一走相对路径：开发时由 Vite 代理到 127.0.0.1:8000，生产时与后端同源。
@@ -1162,6 +1170,50 @@ export function wikiEntryExportUrl(entryId: string, revisionId?: string | null):
   if (rev != null) search.set('revision_id', rev)
   const suffix = search.toString()
   return `/v1/wiki/entries/${encodeURIComponent(entryId)}/export${suffix ? `?${suffix}` : ''}`
+}
+
+/** #12 以基线创建新版本：`POST /v1/wiki/entries/{entry_id}/revisions`（需 reviewer / admin + CSRF）。 */
+export async function createWikiRevision(
+  entryId: string,
+  payload: WikiCreateRevisionInput,
+): Promise<WikiCreateRevisionResult> {
+  return write<WikiCreateRevisionResult>(
+    `/v1/wiki/entries/${encodeURIComponent(entryId)}/revisions`,
+    payload,
+  )
+}
+
+/** #13 对指定版本追加复核结果：`POST /v1/wiki/entries/{entry_id}/reviews`（需 reviewer / admin + CSRF）。 */
+export async function submitWikiReview(
+  entryId: string,
+  payload: WikiSubmitReviewInput,
+): Promise<WikiSubmitReviewResult> {
+  return write<WikiSubmitReviewResult>(
+    `/v1/wiki/entries/${encodeURIComponent(entryId)}/reviews`,
+    payload,
+  )
+}
+
+/** #14 发布指定版本（原子 CAS）：`POST /v1/wiki/entries/{entry_id}/publications`（需 approver / admin + CSRF）。 */
+export async function publishWikiRevision(
+  entryId: string,
+  payload: WikiPublishRevisionInput,
+): Promise<WikiPublishRevisionResult> {
+  return write<WikiPublishRevisionResult>(
+    `/v1/wiki/entries/${encodeURIComponent(entryId)}/publications`,
+    payload,
+  )
+}
+
+/** #15 人工确认或经已批准别名升级 pending 业务键：`POST /v1/wiki/entries/{entry_id}/identity/confirm`（需 reviewer / admin + CSRF）。 */
+export async function confirmWikiEntryIdentity(
+  entryId: string,
+  payload: WikiConfirmIdentityInput,
+): Promise<WikiConfirmIdentityResult> {
+  return write<WikiConfirmIdentityResult>(
+    `/v1/wiki/entries/${encodeURIComponent(entryId)}/identity/confirm`,
+    payload,
+  )
 }
 
 /* ── 变更爆炸半径雷达与反事实重放（/v1/impact/*，后端 datamind/impact.py）── */

@@ -158,7 +158,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
     title: '工作台',
     items: [
       { key: 'chat', label: '问数与问答', icon: 'chat', to: '/app' },
-      { key: 'wiki', label: '知识图谱', icon: 'wiki', to: '/wiki' },
+      { key: 'wiki', label: '知识库', icon: 'wiki', to: '/wiki' },
       { key: 'files', label: '我的文件', icon: 'files', to: '/files' },
       { key: 'governance', label: '数据治理', icon: 'governance', to: '/governance' },
       { key: 'runs', label: '运行记录', icon: 'runs', to: '/runs' },

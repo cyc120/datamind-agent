@@ -287,8 +287,8 @@ export const VALUE_PILLARS: Array<{
   {
     icon: 'wiki',
     title: '知识沉淀，越用越强',
-    desc: '每次高价值问答自动编织成企业专属知识图谱，源文档换版时自动提醒复核。',
-    actionLabel: '浏览知识图谱',
+    desc: '每次高价值问答沉淀为可溯源、可编审的企业知识库，源文档换版时自动提醒复核。',
+    actionLabel: '浏览知识库',
     to: '/app?panel=wiki',
   },
 ]

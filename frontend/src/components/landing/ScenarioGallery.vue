@@ -512,9 +512,9 @@ onBeforeUnmount(() => {
 
           <div class="gc-body">
             <span class="gc-tag">越用越懂业务</span>
-            <h3 class="gc-title">每次问答沉淀为企业知识星图，换版自动提醒</h3>
+            <h3 class="gc-title">每次问答沉淀为企业知识库，换版自动提醒</h3>
             <p class="gc-desc">
-              回答不再聊完即焚——系统自动把业务实体、指标口径、制度结论编织成图谱，悬停或点击节点即可纵览关联脉络。
+              回答不再聊完即焚——系统把业务实体、指标口径、规范条款与核验结论整理为结构化词条，支持三列关系脉络、原页溯源与在线编审发布。
             </p>
             <div class="gc-row-links">
               <button
@@ -522,7 +522,7 @@ onBeforeUnmount(() => {
                 class="gc-link"
                 @click="router.push({ path: '/app', query: { panel: 'wiki' } })"
               >
-                <span>探索知识图谱</span>
+                <span>进入知识库</span>
                 <AppIcon name="chevron-right" :size="15" />
               </button>
               <button
@@ -561,7 +561,7 @@ onBeforeUnmount(() => {
                   :aria-selected="previewTab === 'wiki'"
                   @click="previewTab = 'wiki'"
                 >
-                  知识图谱实景
+                  知识库实景
                 </button>
                 <button
                   type="button"
@@ -594,14 +594,14 @@ onBeforeUnmount(() => {
               <img
                 class="modal-img"
                 :src="previewTab === 'wiki' ? wikiGraphShot : reasoningCardShot"
-                :alt="previewTab === 'wiki' ? '知识图谱实景截图' : '证据推理星链实景截图'"
+                :alt="previewTab === 'wiki' ? '知识库实景截图' : '证据推理星链实景截图'"
               />
             </div>
             <div class="modal-foot">
               <span>
                 {{
                   previewTab === 'wiki'
-                    ? '知识图谱工作台：词条目录、力导向关系图、侧栏速览与原页出处溯源一屏联动。'
+                    ? '知识库工作台：词条目录、正文与原页出处溯源、结构化三列关系脉络与在线编审一屏联动。'
                     : '证据推理星链：将 SQL 查询、结果行、检索片段与答案主张编织为可逐卡核验的有向图。'
                 }}
               </span>

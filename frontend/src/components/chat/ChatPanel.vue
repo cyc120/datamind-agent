@@ -1272,6 +1272,20 @@ function openDraft(m: ChatMessage): void {
   if (props.sessionKey) query.session = props.sessionKey
   void router.push({ name: 'wiki-entry', params: { entryId: state.resultEntryId }, query })
 }
+
+/** 从 Wiki 工作台带入追问草稿：仅预填并聚焦输入框，由用户审阅后主动发送。 */
+function prefillQuestion(prompt: string): void {
+  const next = prompt.trim()
+  if (!next) return
+  input.value = next
+  writeDraft(props.sessionKey || '', next)
+  void nextTick(() => {
+    autoGrow()
+    textarea.value?.focus()
+  })
+}
+
+defineExpose({ prefillQuestion })
 </script>
 
 <template>

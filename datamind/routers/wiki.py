@@ -241,3 +241,13 @@ def wiki_publication_create(entry_id: str, payload: dict, request: Request):
     from ..wiki import publish
 
     return jsonable_encoder(publish(entry_id, payload, _write_dsn(), request.state.identity))
+
+
+@router.post('/v1/wiki/entries/{entry_id}/identity/confirm', status_code=200)
+def wiki_entry_identity_confirm(entry_id: str, payload: dict, request: Request):
+    """#15 人工确认或通过已批准别名升级 `pending` 词条业务键（契约 §5.15；权限 `reviewer`）。"""
+    from ..wiki import promote_entity_identity
+
+    return jsonable_encoder(
+        promote_entity_identity(entry_id, payload, _write_dsn(), request.state.identity)
+    )

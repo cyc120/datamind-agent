@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onErrorCaptured, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onErrorCaptured, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SideNav from '../components/SideNav.vue'
 import ChatPanel from '../components/chat/ChatPanel.vue'
@@ -37,7 +37,7 @@ import type {
 const route = useRoute()
 const wikiActive = computed(() => route.query.panel === 'wiki')
 const WikiPage = defineResilientAsyncComponent(() => import('./WikiPage.vue'), {
-  label: '知识图谱',
+  label: '知识库',
   backTo: '/app',
 })
 const wikiPaneError = ref('')
@@ -157,6 +157,17 @@ const activeView = ref<MainView>('chat')
 /** 宽屏动态分屏：用户主动开启「并排证据」或从回答里点击定位引用时，对话与证据检视台同屏并排。 */
 const splitOpen = ref(false)
 const centerEl = ref<HTMLElement | null>(null)
+const chatPanelRef = ref<InstanceType<typeof ChatPanel> | null>(null)
+
+function onWikiAskAbout(prompt: string): void {
+  activeView.value = 'chat'
+  const query = route.query.session ? { session: String(route.query.session) } : {}
+  void router.push({ path: '/app', query }).then(() =>
+    nextTick(() => {
+      chatPanelRef.value?.prefillQuestion(prompt)
+    }),
+  )
+}
 /** 引用卡片悬停/定位时高亮的证据节点 ID 集合（纯本地高亮，不发网络请求）。 */
 const highlightedNodeIds = ref<string[]>([])
 /** 对话侧有新证据产出时的提示点：只提示，不强制把用户从对话里拽走 */
@@ -859,11 +870,11 @@ onMounted(async () => {
     <AsyncPaneFallback
       v-if="wikiActive && wikiPaneError"
       kind="error"
-      label="知识图谱"
+      label="知识库"
       :detail="wikiPaneError"
       back-to="/app"
     />
-    <WikiPage v-else-if="wikiActive" />
+    <WikiPage v-else-if="wikiActive" @ask-about="onWikiAskAbout" />
     <div v-show="!wikiActive" ref="centerEl" class="center">
       <!-- 顶栏：左侧标题，中间「对话 / 证据轨迹 + 宽屏并排分屏」切换，右侧服务状态与入口 -->
       <header class="topbar">
@@ -960,6 +971,7 @@ onMounted(async () => {
           data-testid="view-chat"
         >
           <ChatPanel
+            ref="chatPanelRef"
             :messages="messages"
             :running="running"
             :session-key="sessionId || ''"

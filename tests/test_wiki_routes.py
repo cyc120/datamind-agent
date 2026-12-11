@@ -69,6 +69,8 @@ WIKI_ROUTES = (
      'create_revision'),
     ('13', 'POST', '/v1/wiki/entries/{entry_id}/reviews', 'reviewer', 'wiki', 'submit_review'),
     ('14', 'POST', '/v1/wiki/entries/{entry_id}/publications', 'approver', 'wiki', 'publish'),
+    ('15', 'POST', '/v1/wiki/entries/{entry_id}/identity/confirm', 'reviewer', 'wiki',
+     'promote_entity_identity'),
 )
 
 WIKI_WRITE_ROUTES = tuple(route for route in WIKI_ROUTES if route[1] == 'POST')
@@ -201,7 +203,7 @@ class WikiRouteDeclarationsTest(unittest.TestCase):
                     if path.startswith('/v1/wiki')}
         expected = {(method, path) for _n, method, path, _p, _m, _f in WIKI_ROUTES}
         self.assertEqual(declared, expected)
-        self.assertEqual(len(declared), 14)
+        self.assertEqual(len(declared), 15)
 
     def test_every_route_is_bound_to_its_frozen_service_function(self):
         """每条路由都调用**它该调**的那个服务层函数（不做第二套实现）。"""
@@ -214,8 +216,8 @@ class WikiRouteDeclarationsTest(unittest.TestCase):
                                 '%s.%s 不存在' % (module_name, function_name))
 
     def test_the_wiki_routes_live_in_a_dedicated_router_module(self):
-        """14 条 Wiki 路由集中在独立的 `datamind/routers/wiki.py` 模块中，无杂项混入。"""
-        self.assertEqual(WIKI_ROUTER_SOURCE.count('@router.'), 14)
+        """15 条 Wiki 路由集中在独立的 `datamind/routers/wiki.py` 模块中，无杂项混入。"""
+        self.assertEqual(WIKI_ROUTER_SOURCE.count('@router.'), 15)
         self.assertEqual(sorted(node.name for node in _wiki_router_ast().body
                                 if isinstance(node, ast.FunctionDef)),
                          sorted(_route_handler(method, path)
@@ -261,7 +263,7 @@ class WikiPermissionMappingTest(unittest.TestCase):
         `None` 在这里的含义是"任意已登录身份"。对写路由来说那就是默认放开，
         所以除了比对契约值，还要证明这个值**来自显式表**而不是别的路径恰好接住。
         """
-        self.assertEqual([route[0] for route in WIKI_WRITE_ROUTES], ['9', '11', '12', '13', '14'])
+        self.assertEqual([route[0] for route in WIKI_WRITE_ROUTES], ['9', '11', '12', '13', '14', '15'])
         for number, method, path, permission, _module, _function in WIKI_WRITE_ROUTES:
             with self.subTest(route=number, path=path):
                 concrete = _concrete(path)

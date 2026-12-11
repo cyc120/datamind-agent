@@ -143,7 +143,7 @@ class StructuredClarificationAndRouterTests(unittest.TestCase):
         from datamind.routers import auth_surface
 
         api_routes = [r for r in app.routes if isinstance(r, APIRoute)]
-        self.assertEqual(len(api_routes), 116)
+        self.assertEqual(len(api_routes), 117)
 
         class _Req:
             def __init__(self, method: str, path: str):
@@ -151,6 +151,7 @@ class StructuredClarificationAndRouterTests(unittest.TestCase):
                 self.url = type("_U", (), {"path": path})()
 
         self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/wiki/entries/x/publications")), "approver")
+        self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/wiki/entries/x/identity/confirm")), "reviewer")
         self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/wiki/builds")), "reviewer")
         self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/wiki/unknown")), "admin")
         self.assertIsNone(auth_surface._required_permission(_Req("GET", "/v1/wiki/entries")))

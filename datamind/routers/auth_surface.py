@@ -44,6 +44,7 @@ WIKI_WRITE_PERMISSIONS = (
     (('v1', 'wiki', 'entries', '*', 'revisions'), 'reviewer'),    # #12 POST /v1/wiki/entries/{id}/revisions
     (('v1', 'wiki', 'entries', '*', 'reviews'), 'reviewer'),      # #13 POST /v1/wiki/entries/{id}/reviews
     (('v1', 'wiki', 'entries', '*', 'publications'), 'approver'),  # #14 POST /v1/wiki/entries/{id}/publications
+    (('v1', 'wiki', 'entries', '*', 'identity', 'confirm'), 'reviewer'),  # #15 POST /v1/wiki/entries/{id}/identity/confirm
 )
 
 #: Prefixes restricted exclusively to ``admin`` for both reads and writes.
