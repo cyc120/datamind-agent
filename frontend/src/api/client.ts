@@ -41,6 +41,9 @@ import type {
   FactReviewSubmitResult,
   FeatureReviewHistory,
   FinalResult,
+  ImpactAnalyzeRequest,
+  ImpactReport,
+  ImpactTargetsResponse,
   ModelConfigCleared,
   ModelConfigView,
   ModelImportResult,
@@ -1159,4 +1162,27 @@ export function wikiEntryExportUrl(entryId: string, revisionId?: string | null):
   if (rev != null) search.set('revision_id', rev)
   const suffix = search.toString()
   return `/v1/wiki/entries/${encodeURIComponent(entryId)}/export${suffix ? `?${suffix}` : ''}`
+}
+
+/* ── 变更爆炸半径雷达与反事实重放（/v1/impact/*，后端 datamind/impact.py）── */
+
+/** 获取可选工艺版次、公开文档、Schema 表列与预设剧本：GET /v1/impact/targets。 */
+export async function getImpactTargets(): Promise<ImpactTargetsResponse> {
+  const path = '/v1/impact/targets'
+  const res = await fetch(path)
+  if (!res.ok) throw await apiError(res, path)
+  return res.json()
+}
+
+/** 执行纯只读变更爆炸半径分析与反事实重放：POST /v1/impact/analyze。 */
+export async function analyzeImpact(payload: ImpactAnalyzeRequest): Promise<ImpactReport> {
+  const token = await csrf()
+  const path = '/v1/impact/analyze'
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) throw await apiError(res, path)
+  return res.json()
 }

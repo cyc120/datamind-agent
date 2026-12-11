@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart LR
-    FE["Vue 3 SPA (frontend/src -> web/vue)"] --> API["FastAPI 入口 (datamind/api.py + datamind/routers/*, 114 路由)"]
+    FE["Vue 3 SPA (frontend/src -> web/vue)"] --> API["FastAPI 入口 (datamind/api.py + datamind/routers/*, 116 路由)"]
 
     subgraph Core["核心在线问答链路（前端消费）"]
         API --> AGENT["DataMindAgent (datamind/agent.py)"]
@@ -59,7 +59,7 @@ flowchart LR
 | **工业与跨源核验** | `datamind/industrial*.py`, `cross_source.py`, `evidence_graph.py`, `binding.py` | （由 Agent 调度） | — |
 | **通用文件上传** | `ingestion/upload_pipeline.py`, `upload_index.py`, `contract_store.py`, `datamind/parse_contract.py`, `datamind/plugin/*`, `ingestion/plugins/*` | `/v1/uploads/*` | `python -m ingestion.upload_worker --watch` |
 | **CAD / 测量登记** | `datamind/file_uploads.py`, `file_jobs.py`, `cad_store.py`, `cad_reviews.py`, `cad_dimensions.py` | `/v1/files/*`, `/v1/drawings/*`, `/v1/dimensions/*` | `python scripts/file_job_worker.py` |
-| **字段与权威治理** | `datamind/field_store.py`, `fact_reviews.py`, `approvals.py`, `authority.py` | `/v1/documents/{id}/facts/*`, `/v1/authority/*` | — |
+| **字段与权威治理** | `datamind/field_store.py`, `fact_reviews.py`, `approvals.py`, `authority.py`, `impact.py` | `/v1/documents/{id}/facts/*`, `/v1/authority/*`, `/v1/impact/*` | — |
 | **Wiki 知识图谱** | `datamind/wiki.py`, `datamind/wiki_projection/{primitives,payload,identity,relations,conflicts,derive}.py`, `wiki_query.py`, `wiki_build.py`, `wiki_jobs.py`, `display_labels.py` | `/v1/wiki/*` | `python scripts/wiki_build_worker.py` |
 | **鉴权、会话与模型** | `datamind/auth.py`, `sessions.py`, `settings_store.py`, `providers.py` | `/v1/auth/*`, `/v1/sessions/*`, `/v1/model/*` | — |
 

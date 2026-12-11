@@ -42,6 +42,7 @@ from .providers import (
 from .routers import cad as cad_router
 from .routers import documents_runs as documents_runs_router
 from .routers import governance as governance_router
+from .routers import impact as impact_router
 from .routers import pdf_private as pdf_private_router
 from .routers import uploads as uploads_router
 from .routers import wiki as wiki_router
@@ -681,6 +682,7 @@ for _domain_router in (
     cad_router.router,
     uploads_router.router,
     governance_router.router,
+    impact_router.router,
     documents_runs_router.router,
     wiki_router.router,
 ):

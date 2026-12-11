@@ -1,6 +1,6 @@
 {
   "latest_full": {
-    "tests": 3093,
+    "tests": 3104,
     "failures": 0,
     "errors": 0,
     "metadata_isolated": true,
@@ -8,9 +8,9 @@
     "private_pdf_snapshot_rows_copied": false,
     "private_pdf_knowledge_rows_copied": false,
     "source_database_modified": false,
-    "commit": "658d3bd",
+    "commit": "428cbfe",
     "dirty": true,
-    "ran_at": "2026-12-07T10:37:53.173507+00:00",
+    "ran_at": "2026-12-08T06:39:57.186323+00:00",
     "scope": "full",
     "pattern": "test_*.py",
     "skipped": 0,
@@ -19,7 +19,7 @@
     "failed_tests": []
   },
   "last_passing_full": {
-    "tests": 3093,
+    "tests": 3104,
     "failures": 0,
     "errors": 0,
     "metadata_isolated": true,
@@ -27,9 +27,9 @@
     "private_pdf_snapshot_rows_copied": false,
     "private_pdf_knowledge_rows_copied": false,
     "source_database_modified": false,
-    "commit": "658d3bd",
+    "commit": "428cbfe",
     "dirty": true,
-    "ran_at": "2026-12-07T10:37:53.173507+00:00",
+    "ran_at": "2026-12-08T06:39:57.186323+00:00",
     "scope": "full",
     "pattern": "test_*.py",
     "skipped": 0,

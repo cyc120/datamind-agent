@@ -31,6 +31,7 @@ _NO_STORE_PREFIXES = (
     '/v1/parsers',
     '/v1/sessions',
     '/v1/wiki',
+    '/v1/impact',
     '/',
 )
 

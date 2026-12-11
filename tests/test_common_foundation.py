@@ -137,13 +137,13 @@ class StructuredClarificationAndRouterTests(unittest.TestCase):
         }
         self.assertIs(_with_clarification_contract(precomputed, "销售额最高的产品是哪个？"), precomputed)
 
-    def test_modular_api_registers_all_114_routes_and_auth_surface_rules(self):
+    def test_modular_api_registers_all_routes_and_auth_surface_rules(self):
         from fastapi.routing import APIRoute
         from datamind.api import app
         from datamind.routers import auth_surface
 
         api_routes = [r for r in app.routes if isinstance(r, APIRoute)]
-        self.assertEqual(len(api_routes), 114)
+        self.assertEqual(len(api_routes), 116)
 
         class _Req:
             def __init__(self, method: str, path: str):
@@ -154,6 +154,9 @@ class StructuredClarificationAndRouterTests(unittest.TestCase):
         self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/wiki/builds")), "reviewer")
         self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/wiki/unknown")), "admin")
         self.assertIsNone(auth_surface._required_permission(_Req("GET", "/v1/wiki/entries")))
+        self.assertIsNone(auth_surface._required_permission(_Req("GET", "/v1/impact/targets")))
+        self.assertIsNone(auth_surface._required_permission(_Req("POST", "/v1/impact/analyze")))
+        self.assertTrue(auth_surface._no_store_path("/v1/impact/analyze"))
         self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/dimensions/bindings/x/approvals")), "approver")
         self.assertEqual(auth_surface._required_permission(_Req("POST", "/v1/drawings/x/features/y/reviews")), "reviewer")
         self.assertEqual(auth_surface._required_permission(_Req("GET", "/v1/parsers")), "admin")

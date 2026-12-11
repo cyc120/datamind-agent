@@ -33,6 +33,7 @@ import FieldsPage from './FieldsPage.vue'
 import AuthorityPage from './AuthorityPage.vue'
 import CadPage from './CadPage.vue'
 import DimensionsPage from './DimensionsPage.vue'
+import ImpactPage from './ImpactPage.vue'
 
 interface GovTab {
   /** 同时是 `?tab=` 的取值：沿用旧路由的名字，深链含义不变 */
@@ -54,6 +55,7 @@ const TABS: GovTab[] = [
   { key: 'authority', step: '02', label: '来源权威规则', icon: 'shield', note: '数值冲突的显式裁决', component: AuthorityPage },
   { key: 'cad', step: '03', label: '图纸与实体', icon: 'locate', note: '图纸版本与关联复核', component: CadPage },
   { key: 'dimensions', step: '04', label: '尺寸核验', icon: 'sql', note: '测量绑定与批准比对', component: DimensionsPage },
+  { key: 'impact', step: '05', label: '影响雷达', icon: 'alert', note: '变更爆炸半径与反事实重放', component: ImpactPage },
 ]
 
 const TAB_KEYS = TABS.map((tab) => tab.key)
@@ -135,7 +137,7 @@ function backToChat(): void {
         <div class="gov-tb-left">
           <h1 class="gov-title">数据治理</h1>
           <p class="gov-sub">
-            四个环节：<b>抽取保真</b> → <b>来源裁决</b> → <b>图纸关联</b> → <b>尺寸比对</b>，用下面的分栏切换。
+            五个环节：<b>抽取保真</b> → <b>来源裁决</b> → <b>图纸关联</b> → <b>尺寸比对</b> → <b>影响雷达</b>，用下面的分栏切换。
           </p>
         </div>
         <!-- 外壳怎么实现、旧入口还在不在，属于**规则**而不是当前状态：收成按钮 + 浮层，
@@ -145,7 +147,7 @@ function backToChat(): void {
           <ul class="gov-note" data-testid="gov-note">
             <li>每个板块的标题、说明与刷新按钮由它自己的页面提供，这里只负责切换。</li>
             <li class="is-tech">
-              旧入口继续可用：<code>#/fields</code>、<code>#/authority</code>、<code>#/cad</code>、<code>#/dimensions</code>
+              旧入口继续可用：<code>#/fields</code>、<code>#/authority</code>、<code>#/cad</code>、<code>#/dimensions</code>、<code>#/impact</code>
             </li>
           </ul>
         </details>
@@ -337,11 +339,11 @@ function backToChat(): void {
   background: var(--color-surface-sunken);
 }
 
-/* 页面级四步管线导航：外层浅雾分段轨道 + 未激活轻描边，激活项纯白抬升 + 钴蓝细框 */
+/* 页面级五步管线导航：外层浅雾分段轨道 + 未激活轻描边，激活项纯白抬升 + 钴蓝细框 */
 .gov-tabs {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   margin: 10px var(--page-pad-x) 0;
   padding: 5px;

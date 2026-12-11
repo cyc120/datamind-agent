@@ -16,6 +16,7 @@ const router = createRouter({
     { path: '/authority', name: 'authority', component: () => import('../views/AuthorityPage.vue') },
     { path: '/cad', name: 'cad', component: () => import('../views/CadPage.vue') },
     { path: '/dimensions', name: 'dimensions', component: () => import('../views/DimensionsPage.vue') },
+    { path: '/impact', name: 'impact', component: () => import('../views/ImpactPage.vue') },
     { path: '/files', name: 'files', component: () => import('../views/FilesPage.vue') },
 
     // 数据治理：侧栏那 4 条（/fields、/authority、/cad、/dimensions）合并后的唯一入口，
