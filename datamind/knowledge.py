@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from functools import lru_cache
 import hashlib
 import json
@@ -20,7 +21,7 @@ from .visibility import published_document_sql
 ROOT = Path(__file__).resolve().parents[1]
 EMBED_MODEL = "BAAI/bge-small-zh-v1.5"
 COLLECTIONS = {"demo_kb", "ohrbench_kb", "industrial_demo"}
-RETRIEVER_VERSION = "hybrid-rrf-v4-db-scope"
+RETRIEVER_VERSION = "hybrid-rrf-v5-sparse-bm25"
 _EMBED_LOCK = threading.Lock()
 MAX_SELECTED_DOCUMENTS = 8
 MAX_SCOPE_CHUNKS = 5000
@@ -55,14 +56,24 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or "")).lower()
 
 
-def tokens(text: str) -> list[str]:
+def _token_parts(text: str) -> tuple[str, list[str], list[str]]:
     text = unicodedata.normalize("NFKC", text or "").lower()
     for word in ("是多少", "是什么", "有哪些", "请给出", "什么", "多少", "根据", "公司", "的", "了"):
         text = text.replace(word, " ")
-    result = re.findall(r"[a-z]+(?:[-_][a-z0-9]+)*|\d+(?:\.\d+)?", text)
-    for run in re.findall(r"[\u4e00-\u9fff]+", text):
-        result.extend(run[i:i + 2] for i in range(len(run) - 1))
-    return result
+    words = re.findall(r"[a-z]+(?:[-_][a-z0-9]+)*|\d+(?:\.\d+)?", text)
+    runs = re.findall(r"[\u4e00-\u9fff]{2,}", text)
+    return text, words, runs
+
+
+def _bigrams(runs: list[str]) -> Iterator[str]:
+    for run in runs:
+        for i in range(len(run) - 1):
+            yield run[i:i + 2]
+
+
+def tokens(text: str) -> list[str]:
+    _, words, runs = _token_parts(text)
+    return [*words, *_bigrams(runs)]
 
 
 def select_documents(question: str, rows: list[dict]) -> list[dict]:
@@ -76,22 +87,44 @@ def select_documents(question: str, rows: list[dict]) -> list[dict]:
 
 
 def lexical_ranking(question: str, rows: list[dict]) -> list[tuple[str, float]]:
-    query = set(tokens(question))
-    counts = [Counter(tokens(row["title"] + "\n" + " > ".join(row["section_path"]) +
-                             "\n" + row["exact_text"])) for row in rows]
-    average = sum(sum(c.values()) for c in counts) / max(1, len(counts))
-    frequency = Counter(term for counts_for_row in counts for term in counts_for_row)
+    """BM25 with full-corpus lengths and only query terms retained per match."""
+    _, words, runs = _token_parts(question)
+    query_words, query_pairs = set(words), set(_bigrams(runs))
+    if not rows or not (query_words or query_pairs):
+        return []
+
+    # A two-character term can overlap itself only when both characters
+    # are identical. Enumerate those queries and cap repeated full-text scans
+    # for long questions. Short, non-overlapping terms use str.count in C.
+    use_literal_counts = len(query_pairs) <= 16 and all(pair[0] != pair[1] for pair in query_pairs)
+    frequency = Counter()
+    total_length = 0
+    matches = []
+    for row in rows:
+        section = " > ".join(row["section_path"])
+        text, words, runs = _token_parts(f'{row["title"]}\n{section}\n{row["exact_text"]}')
+        # Each run of k Han characters contributes k - 1 overlapping pairs,
+        # even in chunks with no query terms.
+        length = len(words) + sum(map(len, runs)) - len(runs)
+        total_length += length
+        counts = Counter(word for word in words if word in query_words)
+        if use_literal_counts:
+            for pair in query_pairs:
+                if n := text.count(pair):
+                    counts[pair] = n
+        else:
+            counts.update(pair for pair in _bigrams(runs) if pair in query_pairs)
+        if counts:
+            frequency.update(counts.keys())
+            matches.append((row["chunk_id"], length, counts))
+
+    average = max(1, total_length / len(rows))
+    idf = {term: math.log(1 + (len(rows) - df + 0.5) / (df + 0.5)) for term, df in frequency.items()}
     ranked = []
-    for row, count in zip(rows, counts):
-        score = 0.0
-        length = sum(count.values())
-        for term in query:
-            n = count.get(term, 0)
-            if n:
-                idf = math.log(1 + (len(rows) - frequency[term] + 0.5) / (frequency[term] + 0.5))
-                score += idf * n * 2.2 / (n + 1.2 * (0.25 + 0.75 * length / max(1, average)))
-        if score:
-            ranked.append((row["chunk_id"], score))
+    for chunk_id, length, counts in matches:
+        norm = 1.2 * (0.25 + 0.75 * length / average)
+        score = math.fsum(idf[term] * n * 2.2 / (n + norm) for term, n in counts.items())
+        ranked.append((chunk_id, score))
     return sorted(ranked, key=lambda hit: (-hit[1], hit[0]))
 
 
